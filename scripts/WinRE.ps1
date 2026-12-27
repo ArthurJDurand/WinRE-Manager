@@ -3,7 +3,7 @@
     Self-Healing Windows Recovery Environment (WinRE) Manager - Production
 
 .NOTES
-    Version : 50.5 (v50 patch 5; final review and release pending)
+    Version : 50.5 (v50 patch 5)
 
     Patch 5:
             - One adequately sized dedicated recovery partition is the target
@@ -57,7 +57,7 @@
                 permissions are refused, not silently replaced. Its shared _T
                 helper also gates the Restore picker's config read.
 
-    Full history, design, and troubleshooting:
+    Release notes, design, and troubleshooting:
       CHANGELOG.md, docs/architecture.md, docs/deployment.md,
       docs/exit-codes.md, docs/troubleshooting.md
 

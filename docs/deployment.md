@@ -1,49 +1,40 @@
 ---
-title: "Deployment — WinRE Manager"
+title: "Deploy WinRE Manager with Intune, RMM or a scheduled task"
 description: "Deploy WinRE Manager on a single machine or a managed fleet: scheduled task XML, Intune, RMM, exit-code handling, and operator guidance."
 ---
 
 # Deployment
 
-How to run WinRE Manager on a single machine or across a managed fleet.
+Choose a [one-off repair](#single-machine-one-off-repair) or [managed deployment](#managed-fleet-continuous). For an upgrade, review [patch 5 migration](#v50-patch-5-migration) and [exit codes](#exit-code-handling) before rollout.
 
 ## How to deploy
 
-There are two ways to deploy WinRE Manager. Pick the one that matches your situation.
+**Live Repair can resize or replace partitions.** Back up important files independently, check access to any BitLocker recovery keys and inspect all disks. Even a fast path can remove recovery-typed partitions up to 2 GiB on eligible secondary internal disks. See [sweep safeguards](troubleshooting.md#the-non-os-sweep-was-suppressed-v50-patch-2).
 
 ### Single machine, one-off repair
 
-For a single broken machine, run the production script once from an **elevated** PowerShell prompt. It inspects the machine, repairs the recovery environment, writes a state file, and exits. There is no installer, no service, and no configuration file to maintain.
+Start with the [quick start](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/README.md). Extract the full release, open `scripts` and double-click `WinRE-Manager.cmd`. The launcher asks for administrator permission for actions that need it.
 
-As of v48 patch 2, the script refuses to run unelevated in milliseconds. The refusal is a single FATAL log line (`FATAL: WinRE Manager requires an elevated (Administrator) PowerShell session.`) and exit code 3, before the program lock, before hardware probes, and before any network fetch. The guard creates the log directory itself so its FATAL message has somewhere to be written. Before v48 patch 2, an unelevated launch proceeded through hardware detection, manifest fetch, VMD detection, and the multi-minute GitHub base-WIM download before failing at `Mount-WindowsImage` with `The requested operation requires elevation.` — a failure mode that wasted roughly four minutes per run in the 2026-10-05 field log. Both the interactive Administrator session and the SYSTEM context used by the scheduled task pass the guard.
+1. Select **2** and then **1** in the test harness for the system diagnostic. Use **Q** to leave the harness.
+2. Select **3** in the launcher to preview Repair. A preview can write logs and request metadata. It does not change the recovery configuration or test a real partition resize.
+3. Use **1** in the launcher to back up the registered recovery image if it is available. This does not protect the partition layout or personal files.
+4. Only after reviewing the risks, backups and preview, select **7** and type `RUN`. Check the summary and use **4** to read the log.
 
-```powershell
-# Elevated PowerShell (Run as Administrator)
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -DryRun   # walk the flow, log every decision, change nothing
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1           # actually deploy
-```
-
-The `-ExecutionPolicy Bypass -File` form applies the bypass only to the child process; it does not change the machine's execution policy.
-
-If you want to inspect the machine first, run the read-only harness (`Test-WinRE.ps1`). It requires no elevation and modifies nothing. See the [README](../README.md) for the harness menu options.
-
-**As of v49, the recommended single-machine path is the wrapper.** `scripts\WinRE-Manager.cmd` opens a menu grouped into SAFETY, DIAGNOSTICS, MAINTENANCE, REPAIR, and RECOVERY sections. Backup is the first option an operator sees and Restore is the last of the numbered options; the destructive repair run sits after the preparatory options and before Restore and Quit, so the safe and preparatory options are read first. The wrapper is the recommended entry point for a first-time user; direct script invocation is for scripting, CI, and pinned-version deployments. **As of v50 patch 1, the `[8]` Restore and `[C]` Cleanup entries are shown unconditionally** — the v49 patch 2 behaviour that hid them when no default-location backup existed was reversed; the screens themselves now explain when no backup exists, and the restore screen requires an explicit path rather than defaulting to a nonexistent one. See the [README's menu table](../README.md#just-want-to-fix-winre-on-your-pc) for the full option list.
-
-For a single-machine deployment, the rest of this document is reference material — the exit-code table, the Audit Mode precondition, and the Device Encryption policy all apply to a one-off run exactly as they apply to a fleet run. You can skip the scheduled-task sections.
+The PowerShell commands below are for administrators. Direct invocation skips the launcher's typed confirmation.
 
 ### Managed fleet, continuous
 
-For a managed fleet, deploy the script as a scheduled task running as `NT AUTHORITY\SYSTEM`, triggered **at boot** and **weekly**. This is the recommended model. Every machine keeps its recovery environment healthy on its own; a healthy machine's fast path is dominated by Windows' own CIM and PnP enumeration (typically 10–20 seconds), and a full repair runs only when something has changed.
+Deploy a reviewed, pinned copy under a protected path. Start with a [canary](#canary-and-ring-deployment) and check any [pending deployment](troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5) before changing the installed version.
 
 The sections below this point cover the fleet deployment in detail: how to create the task, where to put the script, how to handle the Audit Mode precondition, how to interpret the exit codes, and how to roll out in rings.
 
 ## Recommended model
 
-Run `WinRE.ps1` as `NT AUTHORITY\SYSTEM` from a scheduled task, triggered **at boot** and **weekly**. The script is fully idempotent; running it on a healthy machine costs a few seconds of CIM and PnP enumeration and a read-only scan.
+Choose **one** maintenance method. The [fleet examples](#scheduled-task) run as `NT AUTHORITY\SYSTEM` at boot and weekly. [Launcher option 5](#the-wrappers-stable-install-location-v49) installs `Maintain Windows RE` at startup plus five minutes and every 30 days at 03:00. Neither is required for a one-time repair.
 
-Do **not** run it from a user logon script. It modifies partition tables and the BitLocker state of the target recovery partition; those operations require SYSTEM.
+Run unattended tasks under SYSTEM and use a protected local script. A direct interactive run needs administrator elevation. Do not put live Repair in a user logon script.
 
-A healthy machine's boot-trigger run is a no-op: the fast path runs, exits 0, and touches nothing. It does write a few lines to the log at every boot. If the boot-time delay or the per-boot log entries are unacceptable, change the scheduled task's trigger from `BootTrigger` to a calendar-only trigger. The project's recommendation is boot + weekly because a boot-time run catches machines that were offline during the weekly window.
+On a healthy fast path, the manager leaves the WIM, WinRE registration and OS-disk geometry intact. It may still clean drive letters, refresh state, write logs and remove eligible recovery partitions from other disks. Review these effects before enabling automatic maintenance.
 
 ## Design invariants at deployment time
 
@@ -54,46 +45,42 @@ The script's design is organized around four rules, in this order — see [`docs
 3. **Minimize the `reagentc /disable` → `reagentc /enable` window.**
 4. **Do no work unless needed. When work is needed, prepare everything before touching anything.**
 
-Rules 1–3 are invariants: no deployment scenario should weaken them. Rule 4 is the working rule: the discipline that makes the fast path and the enable-only path free of side effects, and that makes the destructive path fail safe.
+These rules guide the order of operations. A dedicated partition replacement is not atomic. An interruption or failure after deletion can leave WinRE unavailable until a successful recovery.
 
 Each rule has a direct operational translation for a fleet operator.
 
 ### Rule 1 — never break Windows RE: canary, do not bulk-push
 
-The script's destructive sequence is protected by a read-only plan, a fail-closed layout assertion, and a reversible shrink window. It does not need to be bullet-proof to be deployed; it needs to be **canaried** so that any regression is caught on one machine, not a thousand.
-
-Before pushing to a fleet, run on one machine end-to-end:
+On a representative machine with verified backups, start from an administrator PowerShell session in the extracted project folder. Run the diagnostic and preview separately, then inspect their output.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\Test-WinRE.ps1            # read-only, no elevation
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -DryRun          # walk the flow, log every decision, change nothing
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1                  # actually deploy
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-WinRE.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -DryRun
 ```
 
-Confirm exit 0 and `Operating mode: DEDICATED` in the log. Only then expand the ring.
+Review the disk layout, secondary-disk sweep, encryption status and available recovery material. If the plan is acceptable, this command performs **live Repair** without another confirmation.
 
-The v49 release adds three pre-deployment gates that narrow what the pipeline will deploy — a **source-ownership classification** (a foreign WIM that a vendor populated with its own drivers is preserved as-is rather than stripped and re-injected), a **never-downgrade storage-driver check** (a candidate image that would inject a storage driver older than one already present in the mounted image is discarded entirely — the source is preserved and the run defers), and a **pre-deployment storage-applicability gate** (which runs inside Step 3, after injection is confirmed complete, before ResetBase and before the dismount, and is the last refusal before the WIM is written to the active route). Each of these changes the pipeline's deployment decision on at least some machines; the `ScriptVersion` bump from 48 to 49 is what converges the fleet onto the new pipeline. See the "v49 migration" section below for the fleet-level rollout behaviour.
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1
+$LASTEXITCODE
+reagentc /info
+```
+
+Check the exit code, registered location and image handling. `DEDICATED` and `PRESERVED-DEDICATED` are possible outcomes. Investigate every warning before extending the rollout. Test actual recovery boot separately on a canary.
+
+Check [source ownership and driver gates](#v49-pre-deployment-gates) when the installed WIM carries vendor drivers. Preserving image bytes can still require partition work.
 
 ### Rule 2 — never leave a machine without a working recovery route: do not interfere with the recovery window
 
-The one case in which the script cannot guarantee a working recovery route on a single run is the post-deletion residual corner: a failure **after** the old recovery partition has been deleted, on a machine whose C: is encrypted, with no successful retry. The trigger set is wider than the commonly cited `New-Partition` or `Format-Volume` pair: the whole-layout assertion (`Assert-RecoveryPartitionLayout`), drive-letter availability, drive-letter assignment, in-place decryption of the new partition, the post-delete extension fallback, the post-delete geometry verification, the planned-extent-available re-check, and the recovery-partition deletion itself when the previous route cannot be restored, all reach the same corner. The correct operational response is **not to interrupt the script while it is inside the destructive window** — every interruption between the delete and the enable is an opportunity for the machine to land in that corner.
+If creation, formatting or another step fails after deletion, the old recovery partition can be gone. The manager keeps a protected recovery image and journal for a later attempt. Returning the resize target to its original size cannot restore deleted data.
 
-Concretely:
-
-- **Do not kill the `WinRE.ps1` process** if it appears to be slow. A full-update pass on an NVMe machine takes 3–5 minutes of I/O; the destructive window is a small fraction of that. If you kill the process inside the window, the recovery route is not restored by the script and the next run must recover from whatever state the interruption left.
-- **Do not delete the state file** while a run is in progress. The state file is what the next run uses to identify the deployment identity and the pending state.
-- **Do not delete the deferral marker** while a run is in progress. The marker is what the next run uses to decide whether to suppress a retry of the pre-shrink deferral.
-- **Do not use a forced reboot** inside the window. A forced reboot between the delete and the enable leaves WinRE disabled and the recovery partition possibly partial.
-
-The scheduled task's own `ExecutionTimeLimit` (PT6H for the XML template above; 24 hours for the wrapper's install option) and the script's internal timeouts (300-second BitLocker polling, 5-second sleeps, 15-second network timeout) are the effective limits inside that. Nothing outside the script needs to enforce a shorter one.
-
-**If a Repair or Restore run is interrupted**, the v49 temporary resume task registers itself on every Repair or Restore run and fires at boot+1m and one-shot at T+1h. The task is deleted on clean completion and preserved on interruption — including Ctrl+C, a hard kill, a reboot mid-run, an unhandled exception in the outer catch, and the three restore mid-transformation failure paths (two from v49; one from v50 patch 3). The resume run re-invokes the script with its default Repair action, which completes the operation from the checkpoint. **Do not delete the resume task manually** unless you intend to abandon the interrupted operation — see the "Temporary resume task" section below.
-
-**v48 expands the destructive-surface scope.** As of v48 patch 1, the intervening-anchor path extends the destructive window's entry to include a resize of the intervening data partition (typically `D:`) instead of the OS partition. The window's scope is unchanged — the same partition-delete / create / format / deploy / register sequence runs — but the pre-shrink target may be the anchor rather than C:. The operational guidance above applies to the intervening-anchor case without change. The narrow scope means the participating partitions are predictable: one non-recovery data partition immediately preceding the type-coded recovery cluster, on the OS disk, validated before any mutation.
+- Keep power stable. Avoid forced restarts or killing the process during servicing.
+- Preserve the pending candidate, journal, state, checkpoint, deferral marker and log. The resize target can be C: or an eligible intervening data partition.
+- On interruption, inspect [pending recovery](troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5) and the [temporary task](#temporary-resume-task-v49). If the task is missing or failed, resolve the logged cause and run Repair under supervision.
 
 ### Rule 3 — minimize the `reagentc /disable` → `reagentc /enable` window: do not schedule around it
 
-The window is the interval during which WinRE is not registered and the recovery partition is in the process of being replaced. On a modern SSD the window is typically **15–45 seconds** for the delete / create / format / deploy / `reagentc /setreimage` / `reagentc /enable` sequence. On a spinning disk or a very large WIM it can be longer.
+Treat the period between disabling and re-enabling WinRE as a recovery outage. The duration depends on the target, disk, drivers and failure handling. Do not assume it fits within a short maintenance timeout.
 
 Rule 3 is enforced by the script's own ordering — every preparatory step that does not require a disabled WinRE runs before the disable. Your scheduling decisions should not undo that.
 
@@ -101,38 +88,40 @@ Rule 3 is enforced by the script's own ordering — every preparatory step that 
 - **Do not use a "stop task if it runs longer than X" setting** on the scheduled task or in an MDM-side policy that could fire inside the window. The scheduled task's own `ExecutionTimeLimit` is the correct upper bound; a second, shorter policy that runs in parallel can kill the run at the worst possible moment.
 - **Do not use an orchestration layer that kills the process after a fixed timeout** shorter than the scheduled task's own limit. An RMM tool or an MDM remediation platform with a 60-second or 120-second timeout will kill the script inside the window on a machine where the destructive sequence actually runs; the same tool on a healthy machine will see the fast path complete in 10–20 seconds and never trigger its timeout.
 
-The single-run recovery story is: `Restore-PreviousWinRERoute` on delete failure, `Remove-OrphanPartition` plus `Restore-OSPartitionSize` on create failure, and the enable-only path on a clean-but-disabled state. These handle every ordinary failure. They do not handle a process kill inside the window — but as of v49 the resume task catches the interruption case and re-invokes the script on the next boot or within the hour.
+On a failure, use the exit code and first specific error to distinguish verified previous registration, an unresolved route, and a verified new route that still needs a state write. See [exit codes](exit-codes.md).
 
 ### Rule 4 — do no work unless needed: trust the fast path; do not force reruns
 
 Rule 4 has four concrete operational consequences.
 
-- **Healthy machines take the fast path.** Runtime is dominated by Windows' own CIM and PnP enumeration and the driver-manifest fetch — typically 10–20 seconds on a modern machine. The script itself makes no state changes. There is no reason to tune the schedule around the cost of a healthy run.
-- **Do not force a full update on a healthy machine.** Deleting the state file, bumping the manifest version, or bumping `ScriptVersion` forces one full-update pass per machine. Do it only when there is a reason — the migration sections below describe the seven version boundaries that do this deliberately.
+- **Inspect the fast path.** It skips image servicing and OS-disk partition resizing. Check the detailed log for secondary-disk cleanup.
+- **Do not force a full update** just to test the schedule. Deleting state can trigger servicing and discard image ownership information.
 - **Resolve a deferral's actual cause.** Stable refusals such as unsupported architecture, unsafe geometry or Audit Mode need the named condition resolved. Potentially transient provider, shrink and verification failures can succeed later. Patch 5 rechecks actual capacity without a DSI change and uses bounded execution retries; an old marker is not proof that another attempt must remain impossible. Preserve any pending deployment record and candidate while investigating.
-- **The enable-failure counter is a feature, not a bug.** A machine that fails the enable step three times in a row hits the loop-breaker and exits `EXIT_FATAL` with a "manual intervention required" message. Retrying automatically produces the same result. Resolve the underlying enable failure, delete the state file, then re-run.
+- **Review repeated enable failures.** Resolve the cause before resetting the [enable-only failure counter](state-and-idempotency.md#the-loop-breaker).
 
 ## Preconditions
 
 Before the first run on any machine, confirm:
 
 - **Windows build**: 19041+ for Windows 10, 22000+ for Windows 11.
-- **Architecture**: x64 only (v48 patch 1). The manager refuses to run on ARM64, x86, or any architecture whose token cannot be resolved, exiting with `EXIT_WARNING` before any state mutation. The refusal is a stable, named deferral: a machine in the fleet whose architecture is not `x64` will continue to exit 2 on every run until the manager adds support or the machine is replaced.
-- **OS volume topology (v49)**: not a native-boot VHDX. The manager refuses to run destructive operations when the OS disk's bus type is `File Backed Virtual` **and** at least one other disk is on a physical bus — the native-boot VHD/VHDX topology, where the running OS disk is a VHD/VHDX stored on a host physical disk. A hypervisor guest whose entire storage stack is virtual (every other disk on `Virtual` or `File Backed Virtual`) is not refused and runs the full pipeline normally. The gate exits `EXIT_WARNING` before any partition or WinRE change. `Resize-Partition` and `New-Partition` against a VHDX-backed volume have different semantics than against a physical disk; the pipeline has not been validated under that topology. This is a stable deferral, and the gate has no `-DryRun` carve-out — a dry run on a VHDX-boot host also exits `EXIT_WARNING`.
+- **Architecture.** Use x64 Windows. The Repair path returns a warning on ARM64, x86 or indeterminate architecture.
+- **Storage topology.** Repair, including its preview, refuses a `File Backed Virtual` OS disk if another disk is nonvirtual or the relevant inventory is indeterminate. Hyper-V and VirtualBox guests are eligible when their reported topology passes the check. A recognised VM or indeterminate guest detection suppresses the non-OS deletion sweep. These checks serve different purposes. See [native-boot VHDX](troubleshooting.md#the-script-refused-to-run-because-the-os-volume-is-on-a-native-boot-vhdx-v49). Backup and Restore dispatch before the Repair architecture and topology checks.
 - **7-Zip** present at `C:\Program Files\7-Zip\7z.exe`, or `winget` available so the script can install it.
-- **Internet access** to the driver manifest, the three OEM maps, and the base WIM repository for the first deployment on a fresh machine. On a machine whose state file is present and its local safety checks pass, a network outage does not prevent the run — see the "Offline behavior" section below. The endpoints are: `gist.github.com`, `api.github.com`, `raw.githubusercontent.com`, `downloads.dell.com`, `ftp.ext.hp.com`, and the vendor-specific Lenovo endpoints (`download.lenovo.com`, `support.lenovo.com` — the latter is only reached by the map builder, not by production).
-- **Windows is in a normal-running state.** The script refuses to run before any state-modifying action when the machine has not yet completed OOBE. This is the v43 patch 5 (further revision) Audit Mode guard and it matters for freshly imaged machines. See the "Audit Mode and OOBE" section below.
+- **Network.** First deployment needs the manifest and any applicable maps and packages. Check access under the task's account, including redirects and vendor downloads. See [self-hosting](self-hosting.md) and the offline cases below.
+- **Windows setup.** Complete OOBE and leave Audit Mode before live Repair or Restore. See [the setup check](#audit-mode-and-oobe).
 - **At least one eligible internal fixed NTFS volume with 3 GiB free.** The v45 patch 1 workspace selector only accepts fixed NTFS volumes on an allowlisted set of internal/virtual buses. USB, SD/MMC, network, FireWire, Fibre Channel, unknown buses, and reparse-point workspace paths are excluded, even when reported as fixed. A full update defers with `EXIT_WARNING` when no eligible volume has 3 GiB free. See the "Workspace selection" section below.
 
-There is **no BitLocker precondition on the OS volume**. The v43 patch 5 (further revision 5) policy is target-volume-based: the enable-only and dedicated-partition paths do not depend on C:'s BitLocker state at all. If the target recovery partition is encrypted, the script decrypts it in place via `Set-RecoveryPartitionReadyForWinRE` before calling reagentc. The only route that depends on C:'s BitLocker state is the OS-fallback route, because on that route the target volume *is* C:. The destructive partition path does not depend on C:'s state either — as of v44 patch 6 it does not consult C: at all. Neither the OS-fallback gate nor the destructive path modifies C:'s BitLocker state. See the "Device Encryption" section below.
+Dedicated recovery work can proceed with an encrypted OS volume. The manager checks the target recovery partition separately and can decrypt that partition. It does not change BitLocker protection on C:. Only the constrained OS-fallback target needs C: fully decrypted. Reserve room on the OS volume for the [independent staging copy](#v50-patch-5-migration) as well as the servicing workspace.
 
 The harness's System diagnostic (`scripts\Test-WinRE.ps1` Option 1) reports `ImageState`, C:'s BitLocker state, and the target recovery partition's BitLocker state. As of harness v28 it also reports the machine's present SCSIAdapter-class storage controllers, which is the input the v49 pre-deployment storage-applicability gate reads. Run it on a representative machine before pushing the task to a fleet.
 
 ## Scheduled task
 
-Create the task with `schtasks.exe`, or as an XML payload via Group Policy / Intune.
+First install a verified copy of `WinRE.ps1` at the [protected path](#where-to-put-the-script) used by the task. The examples use `C:\ProgramData\OEM\WinRE.ps1`. Run one of the following registration methods as administrator. Review existing tasks before using `/F`, which can replace an existing task of the same name.
 
 ### Via `schtasks.exe`
+
+Run in Command Prompt. This creates two separate tasks. The XML alternative below gives more control over scheduling and power settings.
 
 ```cmd
 schtasks /Create /TN "WinRE Manager" ^
@@ -146,7 +135,7 @@ schtasks /Create /TN "WinRE Manager Weekly" ^
 
 ### Via XML (preferred for MDM)
 
-Save as `WinRE-Manager.xml` and register with `schtasks /Create /XML WinRE-Manager.xml /TN "WinRE Manager"`:
+Save as `WinRE-Manager.xml` using UTF-16 LE with a byte-order mark to match the declaration. Register with `schtasks /Create /XML WinRE-Manager.xml /TN "WinRE Manager"`.
 
 ```xml
 <?xml version="1.0" encoding="UTF-16"?>
@@ -206,7 +195,7 @@ Save as `WinRE-Manager.xml` and register with `schtasks /Create /XML WinRE-Manag
 Notes on the settings:
 
 - `MultipleInstancesPolicy = IgnoreNew` prevents two **scheduled** runs from overlapping. A long `defrag /x` on a nearly-full volume can take 30+ minutes. It has no effect on processes launched outside the scheduled task — see "One instance per machine" below for how the script defends itself against manual invocations.
-- `ExecutionTimeLimit = PT6H` gives the run enough headroom. No single internal operation can hang indefinitely — the longest is a 300-second BitLocker polling timeout — and the aggregate runtime of a full-update pass is well under an hour on any hardware this project supports. Do not add a shorter limit at the orchestrator level — see Rule 3 above.
+- `ExecutionTimeLimit = PT6H` sets a six-hour scheduler limit. Provision a maintenance window suitable for the actual hardware, downloads and storage work. Individual request timeouts do not bound total runtime.
 - `RunOnlyIfNetworkAvailable = false` is deliberate as of v44 patch 5. The script now has an offline fallback: when the manifest fetch fails, it trusts the state file's stored `DesiredStateId` and takes the fast path if the local safety checks pass. With `true`, the task would not fire when the network is down, so the fallback would only help manual invocations — not the scheduled path where the machine actually needs it. The offline fallback is self-limiting (`EXIT_WARNING` when a full update is needed, never a silent partial deployment) and safe on a machine whose state file is valid. A first deployment on a machine with no state file will still exit `EXIT_FATAL` when offline, which is correct: the live manifest is required to compute the initial `DesiredStateId`. See the "Offline behavior" section below.
 - `StartWhenAvailable = true` handles missed triggers after a cold boot.
 
@@ -220,13 +209,9 @@ C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1
 
 and registers the task against **that** copy. Patch 5 checks the destination's ancestry and existing file for reparse points and untrusted permissions before installation. The volume root additionally permits TrustedInstaller ownership while still checking its effective write/delete permissions. Missing directories are created with protected SYSTEM/Administrators permissions; existing untrusted directories or files are refused without changing their ownership or ACLs. The source is staged in a protected, newly created file and SHA256-verified before publication. A final read handle prevents writes or deletion during verification and task registration. Preparation or staging failure leaves a previous installed script and task intact. A publication failure can leave the installed path missing or changed; the verified staging file is retained where it remains available, and its path is reported for recovery. Check the installed path before relying on an existing task after that failure. The task survives deletion or relocation of the operator's original files.
 
-The wrapper's task uses a profile equivalent to the XML above for the security-relevant settings — SYSTEM account, highest run level, `IgnoreNew`, `StartWhenAvailable`, battery-allowed, no idle requirement, and — deliberately — network **not** required, so the offline fallback fires on scheduled runs. The schedule and time-limit settings differ intentionally: the wrapper uses boot+5m and every-30-days-at-03:00 triggers rather than the XML template's boot+2m and weekly triggers, and a 24-hour execution time limit rather than the XML template's 6 hours. Both trigger schedules and both time limits are well above the effective runtime of any run the script produces, and the differences are not load-bearing.
+The wrapper's task runs as SYSTEM with highest privileges, `IgnoreNew`, `StartWhenAvailable`, battery power allowed, no idle or network requirement and a 24-hour limit. Unlike the XML example's two-minute boot delay and weekly schedule, the wrapper uses a five-minute boot delay and repeats every 30 days at 03:00.
 
-The wrapper's removal option (menu option **6 — Remove automatic maintenance**) unregisters the task and leaves the installed copy in place. A subsequent reinstall checks and refreshes that copy. The removal screen tells the operator how to delete the containing directory manually.
-
-**v50 note.** The same directory (`C:\ProgramData\OEM\WinRE-Manager\`) holds the v50 patch 1 manager config file `manager.json`, written by the production script's `Add-ManagerBackupRoot` after a successful backup. The two files are distinct artifacts: `WinRE.ps1` is the installed script the maintenance task invokes; `manager.json` is the durable settings file the cleanup helper reads. Removing the wrapper's containing directory deletes both; if you want the script gone but the backup-root catalogue preserved, remove only `WinRE.ps1`.
-
-The XML template above is for a fleet operator who wants to hand-author the task. If you use the wrapper's install option instead, the task name, script path, and trigger schedule differ from the XML template's. Both approaches produce equivalent execution on the machine; the choice is which one the operator wants to maintain.
+**Option 6** unregisters `Maintain Windows RE`. It leaves the installed script in place. Reinstalling with option 5 refreshes that copy after trust checks. The directory can also contain `manager.json`, the pending journal and the protected WIM. Do not delete the directory when removing a task.
 
 ## One instance per machine
 
@@ -249,7 +234,7 @@ $Script:ProgramLockStream = [System.IO.File]::Open(
 
 The lock is **not** acquired under `-DryRun`. A dry run is read-only and safe to run concurrently with a live deployment, so an operator can inspect a machine with `WinRE.ps1 -DryRun` or `scripts\Test-WinRE.ps1` while a scheduled run is in progress.
 
-The lock is released **last** in the `finally` block, after the WIM-mount discard and after every temporary drive letter has been cleaned up. This ensures the lock is held until all cleanup is complete, so a waiting second instance cannot begin work while the first is still releasing resources.
+The `finally` block releases the lock last, after attempting mount and temporary drive letter cleanup. A second live instance exits on contention and must be launched again later.
 
 ### What a second instance sees
 
@@ -281,12 +266,12 @@ The lock makes manual invocations safe, but a manual run that coincides with a s
 
 - **If the scheduled task is running when you launch manually**, your manual invocation exits with `EXIT_WARNING` and the "Another WinRE Manager instance is already running" message. This is not a failure. Wait for the scheduled run to complete and try again.
 - **If the scheduled task is not running when you launch manually**, your invocation acquires the lock and proceeds normally. The next scheduled trigger will find the lock held if it fires while you are still running, and it will exit with `EXIT_WARNING` on its own side.
-- **If you want to guarantee your manual invocation takes priority**, temporarily disable the scheduled task before the run and re-enable it afterwards: `schtasks /Change /TN "WinRE Manager" /DISABLE` (and the same for the Weekly task) before, `/ENABLE` afterwards.
-- **If you are diagnosing rather than repairing**, use the read-only harness instead. `scripts\Test-WinRE.ps1` does not acquire the lock, does not touch the workspace, does not modify partitions, and is safe to run at any time, alongside any number of other processes.
+- **To reserve a manual maintenance window**, wait for running jobs to finish and pause only your routine maintenance triggers. Restore their original settings afterwards. Leave `WinRE Manager - Resume` in place for interrupted recovery work.
+- **If you are diagnosing**, `scripts\Test-WinRE.ps1` uses its own test directory and log. Wait for active Repair to finish if you need consistent partition and registration data.
 
 ### Non-contention lock failures
 
-If the lock cannot be acquired for a reason other than contention — a permission error on `C:\ProgramData\OEM\Logs\`, a missing `Logs` directory that could not be created, or a transient filesystem issue — the script logs:
+The script treats any `IOException` opening the lock as contention (exit 2). If the message persists with no active run, inspect the log directory and filesystem. For other setup failures, such as access denied, the script logs the following warning.
 
 ```
 [WARN] Could not set up program lock at C:\ProgramData\OEM\Logs\WinREManager.lock : <error> - Backup may continue, but Repair and Restore require exclusive ownership
@@ -298,7 +283,7 @@ Backup may continue, but patch 5 live Repair and Restore refuse to mutate recove
 
 Live Repair and Restore attempt to register `WinRE Manager - Resume` when a script path is available and staging checks pass. Its triggers are boot+1m and a one-shot at T+1h. Patch 5 centralizes retention around unresolved pending deployments: reading an unsafe record fails closed, and entering pending deployment arms retention until the actual registered destination and durable state are verified. Restore failure handling, the outer exception handler and unresolved owned-mount cleanup can also retain the task. `finally` combines that retention decision with the compiled `[WinRECancelKeyProbe]::ShouldPersist` Ctrl+C signal. A hard kill or reboot can leave the task registered without either signal because `finally` never runs. If registration or the Ctrl+C hook failed, the log names the missing protection; an interruption does not guarantee a task exists. See the [retention contract](state-and-idempotency.md#the-temporary-resume-task).
 
-The task is a per-run safety net, not machine state. Its presence indicates an interrupted Repair or Restore; its absence is the normal state after a clean completion. When present, the resume run re-invokes the production script's default Repair action, which completes the operation from the checkpoint. **Do not delete it manually** unless you intend to abandon the interrupted operation.
+The task runs the default Repair action. It can continue a pending deployment, re-evaluate servicing checkpoints or repair registration. It does not replay a Restore command. Its presence can indicate active work, unresolved failure or incomplete cleanup. Check the detailed log and Task Scheduler history.
 
 **v50 patch 3 resume-script staging design.** The v50 patch 1 protected-path guard (which refused to register the task when the script directory granted any write-capable right to `Everyone`, `BUILTIN\Users`, `Authenticated Users`, or `INTERACTIVE`) and the v50 patch 3 first-revision three-path `Test-PathTrustedForSystem` check both shipped a false positive on every development checkout: any script running from a path a non-admin could write was refused, so an interrupted run had no automatic recovery hook. The final design stages the running script to `C:\Recovery\OEM\Resume\WinRE.ps1` under an explicit DACL (SYSTEM and Administrators FullControl, inheritance disabled), byte-verifies the copy against the source, re-verifies the staged file and its directory with `Test-PathTrustedForSystem`, and registers the task against the staged copy. On clean terminal exit the staging directory is removed at the same point the task is unregistered. A self-staging case (the resume task firing and re-invoking the script from the staged path) is detected and short-circuited. The residual — a non-admin who modifies the running script before this elevated process stages it — is not a new exposure: the process is already executing that script elevated. Registration refusal is non-fatal: the repair pipeline proceeds without the self-healing hook, and the log names the failure reason (staging-directory creation, script copy, hash mismatch, or the final trust check).
 
@@ -311,13 +296,13 @@ The task is a per-run safety net, not machine state. Its presence indicates an i
 Place `WinRE.ps1` in a directory that:
 
 1. **`SYSTEM` can read.** `C:\ProgramData\OEM\` is the standard choice.
-2. **Cannot be modified by non-admin users.** A scheduled task running as SYSTEM must not execute a script that a standard user can overwrite. `C:\ProgramData\OEM\` with default ACLs is safe; do not use `C:\Temp\`.
+2. **Protects both the file and its path.** Verify effective permissions, ownership and parent directories. A standard user must not be able to replace the script or a parent directory. Directory names alone do not establish trust. Do not use a shared temporary folder.
 
 The script writes to `C:\ProgramData\OEM\Logs\` for the log, checkpoint file, and lock file. `SYSTEM` can write there by default.
 
-**v50 patch 1 adds a machine-wide config file at `C:\ProgramData\OEM\WinRE-Manager\manager.json`; the v50 patch 3 release extends the trust check.** The file holds the backup-root catalogue read by the `Cleanup-Backups.ps1` helper, and any future durable setting. The v50 patch 1 form of the trust gate verified the ACL owner of the containing directory and its immediate parent (SYSTEM or Administrators). The v50 patch 3 form replaces this with the shared `Test-PathTrustedForSystem` helper: the ACL owner is SYSTEM or Administrators, no Allow ACE grants a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller, and the config file itself is checked in addition to its containing directory and that directory's parent. The v50 patch 4 form additionally skips `InheritOnly` ACEs: those apply only to children, not to the object being checked, and treating them as effective on the object itself is a false-positive source on the stock `C:\ProgramData` ACL, which carries an inherited `CREATOR OWNER` ACE with `(OI)(CI)(IO)(F)`. `CREATOR OWNER` (`S-1-3-0`) and `CREATOR GROUP` (`S-1-3-1`) are deliberately not added to the trusted SID list — the fix is to skip ACEs that do not apply, not to trust their principals generally. The identical logic exists in three copies (`WinRE.ps1`'s `Test-PathTrustedForSystem`, `Cleanup-Backups.ps1`'s local copy, and the shared `_T` helper in `WinRE-Manager.cmd`'s elevated payload), a maintainer commitment recorded in [CONTRIBUTING.md](../CONTRIBUTING.md#the-three-copy-trust-check-invariant); any future change to the helper must land in all three. The `WinRE.ps1` copy is field-exercised on the project's ASUS test machine (2026-10-19); the `Cleanup-Backups.ps1` and `WinRE-Manager.cmd` copies are byte-verified only. The modify-capable mask differs by object class (on a directory it is `Delete | DeleteSubdirectoriesAndFiles | TakeOwnership | ChangePermissions`; on a file it adds `WriteData | AppendData`). An untrusted, unreadable, or unparseable config is treated as absent and the caller falls back to the empty default. Two directory levels are checked, not one — the stock `C:\ProgramData` ACL grants `Authenticated Users` the ability to create subdirectories, and a directory created by a non-admin principal is owned by that principal; checking only the immediate parent is bypassable on a subsequent run by a delete-and-recreate swap. The file-level check closes a pre-creation attack a directory-only check would not: a non-admin who pre-created `manager.json` inside a SYSTEM-owned directory would pass a directory-only check but is refused by the file-level check, because the planted file is owned by the attacker, not SYSTEM. Writes are atomic via the existing `Write-FileAtomically`. The file is created on first successful `-Action Backup`; its absence is not an error and does not block a subsequent backup, restore, or cleanup.
+**v50 patch 1 adds a machine-wide config file at `C:\ProgramData\OEM\WinRE-Manager\manager.json`; the v50 patch 3 release extends the trust check.** The file holds the backup-root catalogue read by the `Cleanup-Backups.ps1` helper, and any future durable setting. The v50 patch 1 form of the trust gate verified the ACL owner of the containing directory and its immediate parent (SYSTEM or Administrators). The v50 patch 3 form replaces this with the shared `Test-PathTrustedForSystem` helper: the ACL owner is SYSTEM or Administrators, no Allow ACE grants a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller, and the config file itself is checked in addition to its containing directory and that directory's parent. The v50 patch 4 form additionally skips `InheritOnly` ACEs: those apply only to children, not to the object being checked, and treating them as effective on the object itself is a false-positive source on the stock `C:\ProgramData` ACL, which carries an inherited `CREATOR OWNER` ACE with `(OI)(CI)(IO)(F)`. `CREATOR OWNER` (`S-1-3-0`) and `CREATOR GROUP` (`S-1-3-1`) are deliberately not added to the trusted SID list — the fix is to skip ACEs that do not apply, not to trust their principals generally. The identical logic exists in three copies (`WinRE.ps1`'s `Test-PathTrustedForSystem`, `Cleanup-Backups.ps1`'s local copy, and the shared `_T` helper in `WinRE-Manager.cmd`'s elevated payload), a maintainer commitment recorded in [CONTRIBUTING.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CONTRIBUTING.md#the-three-copy-trust-check-invariant); any future change to the helper must land in all three. The `WinRE.ps1` copy is field-exercised on the project's ASUS test machine (2026-10-19); the `Cleanup-Backups.ps1` and `WinRE-Manager.cmd` copies are byte-verified only. The modify-capable mask differs by object class (on a directory it is `Delete | DeleteSubdirectoriesAndFiles | TakeOwnership | ChangePermissions`; on a file it adds `WriteData | AppendData`). An untrusted, unreadable, or unparseable config is treated as absent and the caller falls back to the empty default. Two directory levels are checked, not one — the stock `C:\ProgramData` ACL grants `Authenticated Users` the ability to create subdirectories, and a directory created by a non-admin principal is owned by that principal; checking only the immediate parent is bypassable on a subsequent run by a delete-and-recreate swap. The file-level check closes a pre-creation attack a directory-only check would not: a non-admin who pre-created `manager.json` inside a SYSTEM-owned directory would pass a directory-only check but is refused by the file-level check, because the planted file is owned by the attacker, not SYSTEM. Writes are atomic via the existing `Write-FileAtomically`. The file is created on first successful `-Action Backup`; its absence is not an error and does not block a subsequent backup, restore, or cleanup.
 
-**The wrapper's install option uses `C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1` as the stable install location** and registers the task against that copy rather than against the operator's local clone. Both `C:\ProgramData\OEM\` and `C:\ProgramData\OEM\WinRE-Manager\` have the same ACL properties for the purposes of the scheduled task.
+The [launcher installer](#the-wrappers-stable-install-location-v49) checks its own destination. If you distribute the script through another tool, enforce equivalent access controls yourself.
 
 ## Workspace selection (v45 patch 1)
 
@@ -352,26 +337,24 @@ A run that cannot find any eligible volume above the floor defers with `EXIT_WAR
 
 - **A machine whose only fixed NTFS volume is the OS volume can still take a full update** — the OS volume is used as the last resort. But the v45 pipeline will not proceed if C: has less than 3 GiB free.
 - **A machine whose only fixed NTFS volume is on a USB-attached drive defers.** The script will not use a USB hard drive as its workspace, even if Windows reports it as fixed, because a full-update pass can take 3–5 minutes of I/O and the drive could be removed.
-- **Stale workspaces are cleaned automatically when no valid checkpoint exists.** The script removes only canonical `X:\Temp\WinREWork` directories on eligible internal volumes. It never touches user files or arbitrary temporary directories elsewhere.
+- **Reserve `X:\Temp\WinREWork` for the manager.** On an eligible volume, an uncheckpointed or stale workspace can be removed with all of its contents. Never store unrelated files there.
 
 The harness Option 1 diagnostic reports the eligible workspace candidates and their free space.
 
 ## Audit Mode and OOBE
 
-The Audit Mode guard runs after the elevation guard, after the program lock, and after the `-Action Backup` dispatcher; it is the first check the Repair and Restore paths perform. It runs before the hardware detection, before the manifest fetch, before the OEM pack resolution, before the `DesiredStateId` computation, before the pending-reboot block, and before the classifier. It reads a single registry value:
+After the lock and pending-record checks, Backup dispatches before the Windows setup guard. Repair and Restore read the following value before attempting resume-task registration.
 
 ```
 HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State
   → ImageState (string)
 ```
 
-If the value is absent, or if it is exactly `IMAGE_STATE_COMPLETE`, the guard passes and the script proceeds normally. Any other value causes a deferral.
+A nonempty value other than `IMAGE_STATE_COMPLETE` defers live Repair and Restore. If the value is absent or unreadable this guard does not fire. A preview reports `Would defer` and continues.
 
 ### Why the guard exists
 
-During Audit Mode, OOBE, the sysprep generalize phase, and the sysprep specialize phase, Windows blocks `reagentc /enable` with `ERROR_CANCELLED` (`0x4c7`, 1223). This is not a bug in the script, and it is not related to the correctness of the deployed WIM or the state of the recovery partition. The OS refuses the call by design until the machine has reached a normal desktop.
-
-The destructive partition work the script would otherwise perform on such a machine accomplishes nothing — the partition will be re-created on the next run anyway — and leaves a state file recording the deployment as complete. On the next run, the enable-only path fires because the state file matches and WinRE is still disabled, and it fails the same way. Without the guard, the machine loops forever, and the operator sees a fleet of machines that "deployed successfully" but never enabled WinRE.
+The manager has encountered `ERROR_CANCELLED` (`0x4c7`, 1223) when trying to enable WinRE during setup. Microsoft documents [special handling for Audit Mode](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/reagentc-command-line-options?view=windows-11#enable). The manager waits for a normal installation instead of using that override.
 
 Two additional defenses exist for the enable failure itself, in case the Audit Mode guard is somehow bypassed or the failure comes from a different source:
 
@@ -382,47 +365,37 @@ See [exit-codes.md](exit-codes.md) and [troubleshooting.md](troubleshooting.md) 
 
 ### What this means for you
 
-The scheduled task does not need to be aware of the machine's `ImageState`. The script handles it. But if you are deploying to a fleet of freshly imaged machines, be aware of the timing:
-
-- **OOBE completes when the first user signs in.** Until then, the machine is in a transitional state and the script will defer. If your task triggers on `BootTrigger` with a `PT2M` delay, a machine that reboots out of image but does not sign in for a day will exit `EXIT_WARNING` on every boot until a user reaches the desktop.
-- **Audit Mode** is a state a machine is deliberately placed in for OEM preinstallation. It is not reached by accident. If your imaging pipeline boots into Audit Mode, the script will defer until the machine is sysprepped out and OOBE completes. The `EXIT_WARNING` exits are cosmetic in this case; they will not loop, and they will not consume the enable-failure counter (the Audit Mode gate runs before the state file is even read).
-
-If you want to confirm the machine is ready to run before pushing the task, check `ImageState` on a representative image:
+A boot trigger can fire before setup finishes. Windows setup deferrals do not consume the enable-failure counter. On a representative machine, check the registry value before rollout.
 
 ```powershell
 (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State" -Name ImageState -ErrorAction SilentlyContinue).ImageState
 ```
 
-A machine ready for deployment returns `IMAGE_STATE_COMPLETE`, or the command returns nothing because the SKU omits the key. Both are safe.
-
-If the command returns any other value, the machine has not finished OOBE. Wait for a user to sign in, then let the scheduled task fire on the next weekly or boot trigger (or run the script manually).
+Expect `IMAGE_STATE_COMPLETE` on a completed installation. Empty output may also indicate a query error. Investigate if setup appears complete but a different value persists.
 
 ## Device Encryption (v43 patch 5, further revision 5)
 
-Windows 11 24H2+ enables Device Encryption by default on hardware meeting TPM 2.0 and Secure Boot requirements. The relevant fact about Device Encryption for this project is that it can encrypt a **newly created partition on the same disk**, including a freshly created recovery partition, before the recovery type GUID and attributes can be applied to it. The partition then carries the default Basic Data type for a short window and can be claimed by the encryption service during it.
+Device Encryption can affect a newly created partition. The manager assigns the recovery type at creation, then checks the target before enabling WinRE. An OS drive reporting `Protection Off` can still be encrypted.
 
 The v43 patch 5 (further revision 5) policy addresses this by acting on the volume reagentc will enable, not on the OS volume. Concretely:
 
 - **The target recovery partition must be unencrypted before `reagentc /enable` is called.** `Set-RecoveryPartitionReadyForWinRE` prepares it: if the partition is already clean it returns immediately, otherwise it runs `manage-bde -off` against the partition and polls for completion at 5-second intervals up to a 300-second timeout. This is called on the enable-only path, the full-update path with an existing recovery partition, the full-update path with a newly created partition, and the pending-reboot repair path.
-- **The OS volume's BitLocker state is consulted only on the OS-fallback route.** On that route the target volume *is* C:, and reagentc refuses to enable WinRE on an encrypted OS volume. The gate checks C:'s `VolumeStatus` before deploying and defers unless it is `FullyDecrypted`. The script never modifies C:'s state. As of v44 patch 6, the destructive partition path does not gate on C:'s state — the dedicated-partition path's success or failure depends on the partition geometry, not on C:'s encryption state. The path queries C:'s encryption state only to log it, and the log line explicitly records that C: encryption is not a veto for the dedicated-target path.
-- **New partitions are created with the recovery type GUID applied at `New-Partition` time.** This closes the window between partition creation and `Set-RecoveryPartitionAttributes` during which a plain Basic Data partition could be claimed by the Device Encryption service.
-- **No BitLocker suspension.** The v43 patch 5 function `Suspend-BitLockerForWinRE` was deleted. Suspension does not prevent Device Encryption from claiming new partitions — proven in the field — and it is useless for OS-fallback, where reagentc refuses regardless.
+- **The manager never turns off BitLocker on C:.** OS encryption can be reported in diagnostics. A dedicated target does not require OS decryption.
+- **New recovery partitions receive the correct type at creation.** The manager supplies the recovery GUID for GPT or `0x27` for MBR.
 
 ### Why the earlier further-revision policy was replaced
 
-The v43 patch 5 (further revision) design gated on **C:'s** BitLocker state at startup. It deferred any run where C: was not `FullyDecrypted` with `Protection On`. That design was correct in the sense that it prevented the Dell Latitude 3550 / HP ProBook 450 G10 failure mode, but it was over-broad: it deferred on the `FullyEncrypted + Protection Off` state, which is the normal state of every fresh Win11 local-account machine before a Microsoft account sign-in. The startup gate was deferring on the majority of the fleet.
+An earlier policy deferred Repair based on C: encryption even when WinRE would be installed elsewhere. Checking the actual target allows dedicated recovery work on encrypted PCs.
 
 The change was driven by a same-machine test on 2026-09-29. With C: in the `FullyEncrypted + Protection Off` state, `reagentc /enable` against a dedicated recovery partition succeeded while `reagentc /enable` against the OS volume failed on the same machine in the same session. That established that reagentc's check is on the **target** volume. The policy was inverted accordingly: prepare the target; do not gate on C: except on the OS-fallback route, where the target *is* C:.
 
 ### What this means for you
 
-The scheduled task does not need to be aware of the machine's encryption state. The script handles it. But three deployment-time facts are worth knowing:
+- For encrypted dedicated targets, allow time for the manager to request decryption of the recovery volume and poll for completion. Failure to confirm readiness stops deployment.
+- If the current WIM is on C:, Repair assesses migration to a dedicated partition. A preflight or shrink deferral does not authorise a new OS-fallback.
+- Only after dedicated creation fails can the manager consider fallback, subject to verified geometry, fully decrypted C: and no usable previous or readable enabled route. A verified fallback returns **2**, retaining the pending operation. A lost route after deletion can return **3** and leave WinRE unavailable. Check the [pending record](troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5).
 
-- **On a dedicated-partition machine, the first run may take up to 5 minutes longer than usual if the target recovery partition is encrypted.** The helper will spend up to 300 seconds decrypting it. A 1 GB recovery partition decrypts in well under a minute on NVMe, so the timeout is generous; but if you are benchmarking or scheduling tightly, expect the possibility.
-- **On a machine that falls back to OS-fallback, the run defers if C: is not `FullyDecrypted`.** The log names the C: state and tells the operator what to do: complete decryption of C: (`manage-bde -off C:`) or wait for an in-progress decryption to finish. Actions that complete encryption, add a protector, or enable protection do **not** resolve the state — they make C: more protected, not less. This deferral does not consume the enable-failure counter.
-- **On a machine whose destructive attempt fails after the old recovery partition has been deleted** — for example, a `New-Partition` or `Format-Volume` failure — **the run falls through to OS-fallback.** The OS-fallback gate then consults C: and defers cleanly if C: is encrypted. As of v45 patch 1 the shrink is no longer inside the destructive window: a failed pre-shrink returns `Deferred` with the old route preserved and never reaches OS-fallback, so the shrink case no longer produces this fall-through.
-
-If you are deploying to a fresh fleet and want the first run to succeed rather than defer on the OS-fallback route, wait until `manage-bde -status C:` shows `Fully Decrypted` before pushing the task. On a modern SSD, decrypting C: from a mid-encryption state typically takes 30–90 minutes.
+Do not disable OS encryption to deploy WinRE Manager.
 
 ## VMD fail-closed guard (v44 patch 6)
 
@@ -440,13 +413,13 @@ The v49 release adds three gates that narrow what the pipeline will deploy. Each
 
 Every source considered for servicing is classified as `Manager-Owned`, `Manager-Lineage`, `Foreign-No-Drivers` or `Foreign-With-Drivers`. The last class is preserved unchanged using `-Discard`. Patch 5 separately assesses dedicated capacity and can relocate preserved bytes after a read-only applicability check. An accepted foreign hash remains separate from `CurrentImageHash`; it does not bypass layout checks or establish recovery-boot success.
 
-**Operational consequence:** a machine whose registered WinRE was populated by a vendor tool with third-party drivers now deploys with those drivers instead of the manager's recipe. This is the intended v49 behavior; the ASUS-incident field case is the reason it exists. If the operator wants the manager's recipe applied, the source must be replaced with one that classifies as `Manager-Owned`, `Manager-Lineage`, or `Foreign-No-Drivers` — typically by using the LKG copy or the GitHub cold-start source.
+Review the classification and the actual target. Missing a particular OEM package does not prove the existing third-party drivers are safe to replace.
 
 The classification is not operator-configurable in v49; it is derived from the source's actual driver set (a third-party driver count of zero vs. non-zero) plus two positive-ownership signals: a staged-source hash exact-match against `state.CurrentImageHash` (Manager-Owned) and a valid provenance marker whose `LineageId` matches the state file's (Manager-Lineage).
 
 ### Never-downgrade storage-driver check
 
-After injection completes and before ResetBase, the manager compares each storage-class driver in the final image against the pre-strip inventory, matched by INF basename. If any post-injection driver would be older than the source's version of the same basename, the entire candidate is discarded — not just the offending driver — the mounted image is dismounted with `-Discard`, the source is preserved, the state file records `ForeignSourceAcceptedHash`, and the run exits `EXIT_WARNING`. The whole source is preserved rather than partially normalized.
+After injection, the manager compares storage drivers against the pre-strip inventory by INF basename. If it detects a downgrade, it discards the whole candidate with `-Discard` and preserves the source bytes.
 
 **Operational consequence:** the downgraded candidate is never deployed. In patch 5, the preserved original can still be relocated to an adequate dedicated recovery partition. Subsequent fast paths require a verified adequate dedicated route as well as the accepted source hash.
 
@@ -454,55 +427,37 @@ The log names each detected downgrade — the driver's INF basename, the source 
 
 ### Pre-deployment storage-applicability gate
 
-The gate runs inside Step 3, after injection is confirmed complete and after the never-downgrade check, before ResetBase and before the dismount. It is the last refusal before the WIM is written to the active route, but its position is inside Step 3 — the deploy step runs later in the pipeline, and a candidate that fails the gate is dismounted with `-Discard` before the pipeline reaches the deploy stage. The manager verifies that every present SCSIAdapter-class device on the machine has at least one INF in the candidate image whose `HardwareID` or `CompatibleID` prefix-matches one of the device's IDs. A candidate that leaves any controller unmatched is refused rather than deployed.
-
-**Operational consequence:** a machine whose candidate image does not contain a driver for its actual storage controller defers with `EXIT_WARNING` rather than receiving a candidate with no driver. The gate is the last refusal before deployment; it was added after the ASUS-incident field case. It rejected the first Hyper-V test candidate before partition mutation, exposing the VMBUS parser omission; corrected deployment and recovery boot were subsequently verified. No refusal on a physical machine has been recorded.
+In Step 3 the manager checks the serviced candidate against present storage controllers after injection and the never-downgrade check, before ResetBase. An unmatched controller causes candidate rejection and a warning before deployment. Passing this check does not guarantee a bootable image. The applicability check does not run against unchanged preserved bytes.
 
 If a canary machine exits 2 with the applicability gate's refusal, capture the full log and the harness Option 1 "Storage controllers" block (v28) — the machine's controller IDs are what the maintainer needs to update the manifest's VMD patterns or the OEM pack resolution.
 
 ### Self-hosted configurations
 
-A self-hosted manifest whose `requiredDevices` patterns omit a controller present on your fleet, or a self-hosted OEM pack whose INFs do not cover your fleet's controllers, will cause the applicability gate to refuse the candidate on the affected machines. Keep both complete for the hardware you deploy to. The v49 pipeline does not add new external URLs; it only reads the manifest and pack content differently than v47/v48 did.
+When self-hosting, verify that the resulting image covers each controller. An in-box driver may already supply a match. See [driver injection](driver-injection.md) for matching and coverage limits.
 
-## Offline behavior (v44 patch 5; fast-path gate updated in v47 patch 1; `LocalInputsId` added in v48 patch 1; v49 gates run offline as well)
+<a id="offline-behavior-v44-patch-5-fast-path-gate-updated-in-v47-patch-1-localinputsid-added-in-v48-patch-1-v49-gates-run-offline-as-well"></a>
 
-The script's network calls — the driver manifest fetch, the OEM map fetches, and the base WIM download — each default to a 15-second per-call timeout. The timeout applies to each individual request, not to the aggregate; the retry loops (2 attempts for the manifest, 3 for the OEM pack download) can multiply it. Before v44 patch 5, an offline machine would hang for over 10 minutes across the aggregate of the default 100-second timeouts before failing. That is now capped at roughly 90 seconds in the fully-offline case, dominated by the fixed sleeps in the retry loops rather than by the network timeouts.
+## Offline behavior
 
-More importantly, v44 patch 5 adds an **offline fallback** for the manifest fetch. The behavior depends on the state file's contents.
+Manifest, OEM map and base-image requests use a 15-second timeout per request. Retries and multiple downloads can add time. A failed **manifest** fetch activates the offline checks below. An existing pending deployment is handled before that fetch.
 
 ### Case 1 — state file present, its fast-path checks pass
 
-The script reads the state file at `C:\Recovery\OEM\winre_state.json` and trusts its stored `DesiredStateId` directly. It does **not** recompute the ID from cached inputs — recomputing would require the OEM pack version, which is resolved from the OEM map, another gist on the same unavailable network.
+The manager reads the saved `DesiredStateId` from `C:\Recovery\OEM\winre_state.json` without computing a new one. If the state contains `LocalInputsId`, the manager compares the hardware, Windows build and CPU inputs it can observe locally. A mismatch defers with **2**. A legacy state without that field skips the comparison with a warning. The manager cannot independently check for manifest-driven VMD changes while offline.
 
-The local safety checks remain fully enforced and do not depend on the manifest. Under v47, the fast-path conditions the offline path validates are the same as the online path:
+A fast path still requires WinRE enabled on one adequate dedicated recovery partition on the OS disk, along with the applicable image checks. An accepted foreign hash does not waive those layout requirements. A successful offline fast path returns **2** because the live manifest was unavailable.
 
-- WinRE is `Enabled`.
-- The state file's `DesiredStateId` matches the stored value (used directly; the DSI is not recomputed offline).
-- The drift detector reports no change: the currently-registered WinRE's DISM servicing metadata (`Version` + `SPBuild`) matches the state file's `DeployedWinREMetadata` anchor, and no force-upgrade, driver-version change, or missing-anchor condition applies.
-- The state file's stored `LocalInputsId` matches the current locally-computable inputs (v48 patch 1). A stored value of `$null` (a state file predating v48 patch 1) skips the check with a WARN.
-- The recovery-partition layout is one of the healthy shapes: exactly one **type-coded** recovery partition on the OS disk with the active location on it, or no recovery partition with `UsedOSFallback = $true` in the state file and the active location on the OS partition.
-
-The v49 pipeline refinements — source-ownership classification, never-downgrade check, storage-applicability gate — run inside the full-update path, which the offline fallback does not reach. They do not add new offline-path conditions. The native-boot VHDX fail-closed gate runs as a startup refusal on all paths, including offline, and a VHDX-boot machine defers before the offline fallback is engaged.
-
-If all pass, the script takes the fast path, logs `Offline fallback: using state file's stored DesiredStateId <id>`, verifies the machine is healthy, and exits `EXIT_WARNING` (code 2) because `$Script:offlineFallback = $true` is set. The exit code is a degraded-success signal, not a failure. The machine is unchanged. Total runtime is under 90 seconds.
-
-**The v46 → v47 transition on offline machines.** A v46-or-earlier state file lacks `DeployedWinREMetadata`. Its absence forces `$needInject = $true` regardless of network state, and the offline guard then fires: the machine needs a full update, but the live manifest is required for that, so the run exits `EXIT_WARNING` without further work. From the second v47 run onward, the state file has the anchor written by the first successful online run, and the offline fast path can fire normally. The one-time cost of the v47 migration on offline machines is therefore: the first scheduled v47 run must happen while the machine can reach the driver manifest.
-
-**The v48 → v49 transition on offline machines.** The v49 `ScriptVersion` bump changes the `SCRIPT` component of the `DesiredStateId`, but on the offline fallback path the state file's own `DesiredStateId` is used as-is (the DSI is not recomputed offline), so a v48 state file is accepted on the offline path and the fast path can fire. The run exits `EXIT_WARNING` because `$Script:offlineFallback` is set, not because a full update was forced. The v49 pipeline gates (source-ownership classification, never-downgrade check, storage-applicability gate) are not exercised on that first offline run; they are exercised on the next run with network, which recomputes the DSI and forces the v49 full-update pass. This is a deliberate consequence of the offline fallback's "use the stored DSI directly" design: the offline path prioritizes a fast-path validation of a machine whose local state is trusted, and defers the v49 recipe change to the first online run.
-
-**On the next scheduled run with network**, the script performs a full manifest fetch, detects any hardware drift that occurred while offline (a CPU swap, a BIOS update that flipped VMD, a motherboard replacement), and either takes the fast path (if no drift) or forces a rebuild (if drift).
-
-**The v48 patch 1 `LocalInputsId` field closes the offline hardware-drift residual.** The state file now records a hash over the three deployment inputs observable on the local machine without a network fetch: hardware identity (`Manufacturer|Model|MachineType`), OS build, and CPU vendor/generation. VMD presence is deliberately excluded because its detection depends on the manifest's `requiredDevices` patterns, which is precisely the input the offline fallback does not have. On the offline fallback path, the run recomputes the hash from the current machine and compares it against the stored value; a mismatch defers with `EXIT_WARNING` (`Offline fallback: stored LocalInputsId <hash> does not match the current locally-computable inputs <hash>`) rather than trusting a stored `DesiredStateId` that describes a machine whose hardware or OS has since changed. A VMD flip is not caught by `LocalInputsId`: VMD is a BIOS-configurable setting that can be toggled independently of the hardware, so `HW` and `CPU` do not capture it, and the hash deliberately excludes VMD because its detection needs the manifest. A machine whose VMD state changed while offline could take the fast path with a stale `DesiredStateId` — a documented residual of the offline fallback.
+The next online evaluation can check the live deployment inputs again. See [offline fallback trust](state-and-idempotency.md#offline-fallback-trust-v44-patch-5) for the limitations.
 
 ### Case 2 — state file present, its fast-path checks fail
 
-If the state file indicates a full update is needed (metadata drift, force-upgrade, driver version drift, or a locally-detected input change), the script cannot proceed offline — a full update requires the live manifest to resolve the driver set. It logs:
+The manager can still attempt enable-only repair or eligible byte-for-byte relocation when no servicing is needed. If the image needs servicing, it defers with **2** and logs the following reason.
 
 ```
 Offline fallback: the machine requires a full update (state file is stale or unhealthy), but the driver manifest is unavailable. Cannot proceed without a live manifest. Will retry on the next scheduled run when the network is available.
 ```
 
-and exits `EXIT_WARNING`. No WIM is deployed, no partition is touched, WinRE is not disabled, no state file is written or modified. The next scheduled run with network completes the work.
+Restore manifest access and run Repair again. Check the actual outcome before treating the machine as healthy.
 
 ### Case 3 — no state file at all
 
@@ -512,32 +467,19 @@ A first deployment on a fresh machine requires the live manifest to compute the 
 Driver manifest unavailable and no state file exists - a live manifest is required for the first deployment on this machine.
 ```
 
-and throws. The outer `catch` logs `FATAL ERROR: …` and exits `EXIT_FATAL` (code 3). The machine retries on the next scheduled run when the network is available. No state-modifying action is attempted before the throw.
+The script throws and returns **3**. An unparseable state file or missing `DesiredStateId` also prevents offline deployment. Restore access from the account running the manager. Never copy another computer's state to bypass the check.
 
 ### What this means for the scheduled task
 
-Because the offline fallback makes an offline scheduled run useful, the recommended task XML sets `RunOnlyIfNetworkAvailable = false` (see the XML above). With `true`, the task would not fire when the network is down, so the fallback would only help manual invocations — not the scheduled path where the machine actually needs it.
-
-The scheduled task's `StartWhenAvailable = true` continues to handle missed triggers after a cold boot. Combined with the offline fallback, a machine that reboots offline and misses its weekly window will still take a fast-path validation run on the next opportunity and exit `EXIT_WARNING`, then complete normally on the next run with network.
-
-See [exit-codes.md](exit-codes.md) and [troubleshooting.md](troubleshooting.md) for the full offline exit-code discussion.
+The example task sets `RunOnlyIfNetworkAvailable = false` so the local checks can still run. Inspect the [exit code](exit-codes.md) and [manifest failure guidance](troubleshooting.md#the-manifest-fetch-failed-and-the-machine-is-offline) to distinguish a verified local result from a deferred update.
 
 ## Backup and restore (v49)
 
-The v49 release adds two standalone actions to the production script:
+An unresolved [pending deployment](troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5) must be addressed using Repair before either action can proceed.
 
-- **`-Action Backup -BackupPath <dir>`** — captures a byte-for-byte copy of the currently registered WinRE WIM plus a sidecar `backup.json` recording the source hash, size, and DISM servicing metadata.
-- **`-Action Restore -BackupPath <dir>`** — writes a previously captured WIM back to the currently registered route transactionally.
-
-Both actions are exposed by the `WinRE-Manager.cmd` wrapper: menu option **1 — Back up current WinRE** in the SAFETY section, and menu option **8 — Restore WinRE from backup** in the RECOVERY section. As of v50 patch 1 both the `[8]` Restore entry and the `[C]` Cleanup entry are shown **unconditionally**; the v49 patch 2 behaviour that hid them when no default-location backup existed was reversed because it removed the operator's only path to the restore screen when a backup existed at a non-default location. The screens themselves now explain when no backup exists: `Cleanup-Backups.ps1` reports `No backup found under the default location` and exits cleanly, and the restore screen requires an explicit path rather than defaulting to a nonexistent one. The `HIDE_BACKUP_ACTIONS_WHEN_NONE` toggle that existed in v49 patch 2 is removed; always-show is now the only behaviour. Once reached, the restore screen accepts any directory containing both files — including one on an external disk.
-
-**Backup is non-destructive.** It does not rebuild, replace, or reconfigure the active WinRE route, and it does not write to the state file. It may temporarily assign a drive letter in order to access a WIM registered through a GLOBALROOT/volume path, and cleans the letter up under the existing temporary-drive-letter machinery. A backup operation exits `EXIT_SUCCESS` when both the WIM copy and the sidecar `backup.json` are written and verified; it exits `EXIT_WARNING` when the WIM copy and hash verification succeed but the sidecar write fails, because the operator needs to know the backup directory is missing its metadata. (The backup WIM itself remains usable for a subsequent restore; the sidecar is metadata only.)
-
-**Restore is transactional.** It validates the backup, resolves the current registered route, handles dedicated and OS-fallback targets, uses the existing deployment machinery, re-registers WinRE, and re-enables it. Restore does not create a new partition or invent a replacement route — a usable current WinRE route must already exist. The operator is required to type `RESTORE` to confirm.
-
-**Restore exits.** A clean restore exits `EXIT_SUCCESS` (or `EXIT_REBOOT_REQUIRED` if `reagentc /enable` schedules the registration for the next reboot). The three mid-transformation failure paths — the WIM-deployment failure when the re-enable attempt after the failure does not return `ok` (added in v50 patch 3), `/setreimage` failing after the WIM has been replaced, or `/enable` returning failed/bitlocker after the WIM is in place — all three preserve the temporary `WinRE Manager - Resume` task so the operation is resumed on the next boot or within the hour. The `/setreimage` failure exits `EXIT_FATAL`; the `/enable` failure exits `EXIT_WARNING`. A WIM-replacement failure that reaches the rollback branch exits `EXIT_FATAL`.
-
-**Fleet operators who use the scheduled task do not normally invoke these actions.** They are exposed by the wrapper for a single-machine operator or a technician doing manual intervention. A fleet operator who needs to run a backup from an orchestration tool can invoke `WinRE.ps1 -Action Backup -BackupPath <dir>` directly; the action is a standalone command, not a pipeline stage.
+- **Launcher 1** or `-Action Backup -BackupPath <root>` copies the registered `winre.wim` to a timestamped folder and compares SHA256 hashes. It can temporarily assign a drive letter. If only the metadata file `backup.json` fails to write, the verified image remains usable and Backup returns **2**. Keep a separate disk backup for partition recovery.
+- **Launcher 8** or `-Action Restore -BackupPath <timestamped-folder>` requires a usable registered destination. The launcher asks for `RESTORE`. The sidecar is optional. A mismatch with a recorded `SourceWimHash` is fatal. A matching target returns **0** without replacing the image, changing registration or enabling WinRE. Use Repair if WinRE is disabled.
+- **After replacement**, check registration and enablement. A failure can leave a new WIM in place, a verified rollback, or an unverified target. The temporary task, if usable, invokes Repair. It does not repeat Restore. See [Restore outcomes](troubleshooting.md#the-restore-action-failed-v49) and [exit codes](exit-codes.md).
 
 ## Migration sections
 
@@ -723,7 +665,7 @@ Three cases handled without operator attention:
 
 One case where the v49 pipeline defers where v48 deferred differently:
 
-- **Pre-deployment storage-applicability gate refusal.** A machine on which any one present SCSIAdapter-class device has no INF in the candidate image that matches its `HardwareID` or `CompatibleID` now defers with `EXIT_WARNING` where v48 would have deployed. **This gate has never fired in the field.** If a canary produces the refusal, capture the full log and the harness Option 1 "Storage controllers" block (v28).
+- **Pre-deployment storage-applicability gate refusal.** A machine on which any one present SCSIAdapter-class device has no INF in the candidate image that matches its `HardwareID` or `CompatibleID` now defers with `EXIT_WARNING` where v48 would have deployed. If a canary produces the refusal, capture the full log and the harness Option 1 "Storage controllers" block (v28).
 
 The v49 `ScriptVersion` bump adds two optional fields to the state-file schema: `ForeignSourceAcceptedHash` (set when a `Foreign-With-Drivers` source is preserved, so subsequent runs recognize the accepted foreign source) and `LineageId` (the persistent lineage identifier written into the provenance marker and carried forward across runs). Both are absent on state files written by v48 or earlier; their absence is handled as any other missing field. The fields added by v47 patch 1 (`DeployedWinREMetadata`) and v48 patch 1 (`LocalInputsId`) are unchanged. The backup and restore actions write a `backup.json` sidecar in the operator-supplied backup directory; they do not touch the state file. The temporary resume task is a separate scheduled task, not a state-file field.
 
@@ -838,19 +780,12 @@ Do **not** retry unconditionally. Stable layout, architecture and topology refus
 
 ## MDM / Intune
 
-Deploy via a Win32 app or a PowerShell script platform script. The Intune "Scripts and remediations" feature is well-suited:
+Package the reviewed script as a Win32 app or deploy it with your management tool to a protected local path. The v50.5 script exceeds the 200 KB limit for direct [Intune platform script uploads](https://learn.microsoft.com/en-us/intune/device-management/tools/run-powershell-scripts-windows). Use an appropriate package or a small launcher for a previously installed, verified copy.
 
-- **Detection rule:** `Test-Path C:\ProgramData\OEM\Logs\WinRE-Manager.log` and `reagentc /info` reports `Enabled`.
-- **Remediation script:** `WinRE.ps1` invoked as SYSTEM.
-- **Run in 64-bit PowerShell on the system:** required.
-
-For a curated deployment, package the script as an Intune Win32 app with a detection rule on the log file and `reagentc` state. Run once, then allow the built-in weekly scheduled task to keep the state fresh.
-
-When using Intune to push a remediation, be aware that the remediation script may run outside the scheduled task's `IgnoreNew` gate. As of v44 patch 4, the program lock handles this: if the weekly task happens to be running at the same moment, the remediation exits with `EXIT_WARNING` (code 2) and the message `Another WinRE Manager instance is already running (program lock file is exclusively held)`. This is not a failure. The remediation will succeed on the next cycle, or you can wait for the scheduled task to complete and re-run the remediation manually.
-
-**Do not disable the lock to "fix" the remediation.** Before patch 4, the same collision caused an `EXIT_FATAL` (code 3) with a rename error. Some Intune remediation pipelines treated that as a hard failure and retried aggressively, which could produce a cascade of colliding runs. The lock converts the collision into a clean, self-limiting `EXIT_WARNING`. If your Intune pipeline retries on any non-zero exit, adjust it to treat code 2 as a soft failure (route to a queue) and code 3 as a hard failure (investigate). See [exit-codes.md](exit-codes.md) for the recommended orchestration policy.
-
-**v49 note.** The wrapper's install option registers a task named `Maintain Windows RE` against the stable `C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1` copy. If your Intune package ships both the wrapper and a scheduled task, decide which one owns the task registration. Registering both produces two distinct scheduled tasks that contend on the same program lock at `C:\ProgramData\OEM\Logs\WinREManager.lock`, because the lock path is fixed and not derived from the script's own path — a run from either task serializes against a run from the other, and the loser exits `EXIT_WARNING` with `Another WinRE Manager instance is already running (program lock file is exclusively held)`. Two differently-named tasks do not collide on each other's `IgnoreNew` policy, since that policy is per-task. The recommended arrangement is: the Intune package ships `WinRE.ps1`, `Test-WinRE.ps1`, and the map builders; the wrapper is for interactive use on a single machine, not for the fleet deployment. Fleet deployments use the task XML template above or an Intune-registered task with the operator's chosen script path.
+1. **Install and verify.** Check the installed script hash and permissions, task principal, path and triggers. Choose one permanent maintenance schedule. Running the production script by itself does not create a weekly task.
+2. **Separate installation from health.** A log file can exist after a failed or preview run. An enabled registration alone cannot prove that the recovery partition has enough space or that WinRE boots.
+3. **Use the correct exit codes.** [Intune Remediations](https://learn.microsoft.com/en-us/intune/device-management/tools/deploy-remediations) uses a detection script returning `1` to request remediation. WinRE Manager's `1` means **reboot required**. Keep the detection logic separate and map the manager's [four results](#exit-code-handling) explicitly.
+4. **Protect active work.** Run maintenance in a 64-bit PowerShell host as SYSTEM. Avoid service timeouts or forced reboots during a partition transition. Check the existing task and lock before treating a warning as a retry request.
 
 ## Hosting your own maps, manifest, and base WIM repository
 
@@ -868,21 +803,21 @@ The log at `C:\ProgramData\OEM\Logs\WinRE-Manager.log` is append-only and grows 
 
 At ~100 log lines per healthy run, an unmanaged machine generates ~5 MB per year. Rotation is not urgent but is worth having.
 
-**v49 note.** The v49 source-ownership classification, the never-downgrade check, and the pre-deployment storage-applicability gate each log their decision on the runs where they fire (the applicability gate has never fired in the field; the other two are new in v49). If you collect logs, watch for those lines as the first data point on the new pipeline's behavior on your hardware.
+**v49 note.** The v49 source-ownership classification, the never-downgrade check, and the pre-deployment storage-applicability gate each log their decision on the runs where they fire. If you collect logs, watch for those lines as the first data point on the new pipeline's behavior on your hardware.
 
 ## Canary and ring deployment
 
-The script is destructive on the recovery partition and non-destructive on the OS partition, but it does modify the OS partition geometry on the shrink path. Roll out in rings:
+Live Repair can resize the Windows partition or an intervening data partition, replace recovery storage and remove eligible recovery partitions from other disks. Roll out in rings.
 
-1. **Canary ring.** One or two machines, GPT. Under the target-volume policy, C:'s BitLocker state may be fully decrypted, encrypted (including the suspended and mid-encryption states), or indeterminate; only the OS-fallback route depends on it, and a healthy canary machine will not take that route. Run `Test-WinRE.ps1` first, then `WinRE.ps1 -DryRun`, then `WinRE.ps1`. Verify exit code 0. A transient exit code 2 from a concurrent scheduled task that happened to be running is not a failure — see "One instance per machine" above.
+1. **Canary ring.** Use representative machines with restorable backups. Run the system diagnostic and preview, then review the proposed repair. Verify the actual exit code, detailed log, registered location, image and pending status after live Repair. A lock conflict means you still need the other run's outcome.
 2. **Early ring.** ~5% of the fleet. Mix of vendors and partition styles.
 3. **Broad ring.** The rest.
 
 ### v50 patch 5 specifically
 
-Patch 5 is a local review candidate. The earlier four-machine prerelease review is supplemented by three successful active-recovery replacements and four fast paths on HP and Lenovo hardware on 2026-10-24. See the [dated field evidence](testing.md#recorded-prerelease-field-results--2026-10-24). [Recorded Hyper-V validation](testing.md#recorded-hyper-v-validation) verifies corrected deployment, real post-deletion creation/format failures and retries, forced termination followed by automatic SYSTEM boot-task recovery, an actual WinRE boot with OS-disk access, byte-identical foreign-image relocation, and the native maintenance installer core. Those results apply to the tested GPT guest with encrypted C: and protection off; they do not establish every layout, failure site or BitLocker state.
+The [dated field records](testing.md#recorded-prerelease-field-results--2026-10-24) include three active recovery replacements and four subsequent fast paths on HP and Lenovo hardware on 2026-10-24. [Hyper-V validation](testing.md#recorded-hyper-v-validation) covers deployment, post-deletion failures and retries, automatic SYSTEM recovery after interruption, an actual WinRE boot, preserved-image relocation and the maintenance installer core. These results cover specific cases in a GPT guest with encrypted C: and protection off.
 
-Verify that an adequate dedicated installation avoids unnecessary work; an inadequate/OS-hosted route is assessed even when DSI matches; copy-only WIM bytes are identical; foreign acceptance never becomes `CurrentImageHash`; and unresolved candidates/records survive interruption and state-persistence failure. Verify last-resort OS-fallback only after actual creation failure on fully decrypted C:; preflight deferral must preserve the prior route instead. Record a recovery-boot test separately from reagentc enablement and SHA256 verification. The existing post-deletion release gate remains in force.
+Test adequate, undersized and OS-hosted images in separate cases. Check that preserved images retain their original bytes and remain distinct from manager ownership. Verify actual boot separately from registration. Use a disposable environment for [deliberate failure testing](testing.md#the-post-deletion-failure-test-gating).
 
 ### v50 patch 4 specifically
 
@@ -890,7 +825,7 @@ The v50 patch 4 revision does not bump `ScriptVersion` and does not change the `
 
 - **Confirm the version banner reads `v50 patch 4`.** The startup line reads `========== WinRE Manager Started (v50 patch 4) ==========`.
 - **Confirm the internal-bus scoping preserves a USB-attached disk that carries a type-coded recovery partition.** If your canary has a USB-attached disk with a type-coded recovery partition under 2 GiB on it, the log should show `preserved unsupported-bus: disk <n> (bus=USB)` in the sweep's summary rather than a deletion. This was first exercised in the field on the project's ASUS desktop test machine (2026-10-19), where the JMicron JMS539 USB disk was preserved as expected. If the canary has no such disk, the observation is that the sweep's summary shows the usual `no stray recovery partitions on non-OS disks` line.
-- **Confirm the warn-only parent-chain check fires on a user-owned `C:\Recovery\OEM` but does not refuse registration.** If your canary's `C:\Recovery\OEM` is user-owned (as was the case on the ASUS test machine), the log should show `Resume-script staging: parent directory 'C:\Recovery\OEM' does not satisfy the SYSTEM trust policy. The resume task will still register; this is a warning, not a refusal.` followed by the usual `Registered temporary resume task ...` and `Removed temporary resume task ...` lines. The residual is accepted, not closed; see [SECURITY.md](../SECURITY.md#known-limitations-and-accepted-risks) for the full risk statement.
+- **Confirm the warn-only parent-chain check fires on a user-owned `C:\Recovery\OEM` but does not refuse registration.** If your canary's `C:\Recovery\OEM` is user-owned (as was the case on the ASUS test machine), the log should show `Resume-script staging: parent directory 'C:\Recovery\OEM' does not satisfy the SYSTEM trust policy. The resume task will still register; this is a warning, not a refusal.` followed by the usual `Registered temporary resume task ...` and `Removed temporary resume task ...` lines. The residual is accepted, not closed; see [SECURITY.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/SECURITY.md#known-limitations-and-accepted-risks) for the full risk statement.
 - **Confirm the staging lifecycle does not leave a staging directory behind on clean completion.** After a clean run, `C:\Recovery\OEM\Resume` should not exist. If it exists after a clean run, the staging cleanup failed and a WARN line should name the reason.
 - **The patch 4 Step 5 guard was not exercised by the recorded canary.** Patch 5 moved status checks into `Main` and `Invoke-PendingWinREDeployment`. Current direct refusals report an indeterminate-status reason in the summary `Why:` field; later checks can log `Pending deployment stopped: Current WinRE route cannot be verified before target preparation.` or `Pending deployment stopped: WinRE status became indeterminate before the route switch.` Capture the raw `reagentc /info` output and full log. These are fail-closed refusals; they do not establish that the earlier recovery route is healthy. See [status troubleshooting](troubleshooting.md#the-step-5-deployment-refused-because-the-winre-status-was-indeterminate-v50-patch-4).
 - **The InheritOnly skip is field-verified on `WinRE.ps1` only.** The `Cleanup-Backups.ps1` and `WinRE-Manager.cmd` copies are byte-verified only; a canary that exercises the wrapper's Restore picker or the cleanup helper on a machine with the stock `C:\ProgramData\OEM` ACL is a good non-regression check on the two mirror copies.
@@ -954,7 +889,7 @@ Watch for:
 - **Machines that exit 0 after the first v49 full-update pass.** The normal case. The log should show the source-ownership class the candidate received, the storage-driver injection decisions, the applicability gate's pass decision, and the state write with the v49 DSI. `Operating mode: DEDICATED` confirms the end state. (A never-downgrade detection does not produce this shape — it discards the candidate and exits 2 before the applicability gate runs.)
 - **Machines whose log shows a `Foreign-With-Drivers` source preservation.** The v49 pipeline skipped the strip and injection, dismounted with `-Discard`, and exited `EXIT_WARNING` without deploying anything. The existing WinRE route is untouched; the state file records `ForeignSourceAcceptedHash` so subsequent runs recognize the preserved source and take the fast path. This is the intended v49 behavior for a source the manager did not deploy. If your fleet has machines whose registered WinRE was populated by vendor servicing tools, expect this line; if you want the manager's recipe applied, the source must be replaced with a `Manager-Owned`, `Manager-Lineage`, or `Foreign-No-Drivers` source.
 - **Machines whose log shows a never-downgrade detection.** A candidate image would inject a storage driver older than one already present in the mounted image. The candidate is discarded — dismounted with `-Discard`, the source preserved, the state file records `ForeignSourceAcceptedHash`, and the run exits 2. The existing WinRE route is untouched. This is the intended v49 behavior for a machine whose source would regress a driver. Watch for repeated detections on the same driver across the fleet — that suggests the manifest or OEM pack is stale for your hardware.
-- **Machines whose log shows the pre-deployment storage-applicability gate refusing a candidate.** **This gate has never fired in the field.** If a canary produces the refusal, capture the full log and the harness Option 1 "Storage controllers" block (v28). The machine defers with `EXIT_WARNING`, the WIM is not written to the active route, and the old recovery route is intact.
+- **Machines whose log shows the pre-deployment storage-applicability gate refusing a candidate.** If a canary produces the refusal, capture the full log and the harness Option 1 "Storage controllers" block (v28). The machine defers with `EXIT_WARNING`, the WIM is not written to the active route, and the old recovery route is intact.
 - **Machines whose log shows the native-boot VHDX fail-closed gate refusing.** A VHDX-boot machine will continue to exit 2 on every run until the topology is supported or the machine is converted. Do not retry expecting a different result.
 - **Machines whose log shows a `WinRE Manager - Resume` task after a run.** The v49 temporary resume task is preserved on interruption. Do not delete it manually — the next boot or the T+1h one-shot will complete the operation. If the task keeps reappearing after each attempt, the interrupted operation is failing in the same way every time; read the log around the failing step.
 - **Wrapper usability canary.** On a single machine, run `WinRE-Manager.cmd` and confirm the reordered menu appears as documented: SAFETY (backup) at the top, DIAGNOSTICS next, MAINTENANCE next, REPAIR next with the yellow `LIVE` chip on the run-for-real option, RECOVERY last with the restore option visible when a default-location backup exists, and Quit bound to the `Q` key. Confirm the install / remove maintenance options (5 and 6) register and unregister the `Maintain Windows RE` task successfully. Confirm the backup (option 1) and restore (option 8) actions complete against a real backup directory.
@@ -989,7 +924,7 @@ Watch for:
 
 - **Machines whose log shows `Preserving existing target ... as rollback copy at <path>`.** The v48 transactional WIM replacement took the rollback-copy branch, meaning the deployment target was an existing partition with an existing WIM. The subsequent log lines confirm the copy, the hash verification, and the release of the rollback copy after `/setreimage` and `/enable`. The branch is expected on the reuse path and on the OS-fallback path; it is skipped on the create-fresh-partition path, where there is no pre-existing WIM to preserve.
 
-- **Machines whose log shows `Deploy-WimTransactional ... copy failed - restoring rollback copy` and exits code 3 (`EXIT_FATAL`).** The transactional replacement caught a copy failure. The rollback copy was restored and hash-verified by `Deploy-WimTransactional` before it returned failure, so the previous WIM is in place on the active route — but both call sites (`Deploy-WimToPartition` and the OS-fallback deploy branch) treat any `$false` return as fatal and exit before `/setreimage` or `/enable` is attempted. The machine is left with WinRE disabled and the previous WIM in place; the next scheduled run re-attempts deployment. This branch is code-review-only in v48 and has not been exercised in the field. If a canary hits it, capture the full log per the [Reporting a bug](../CONTRIBUTING.md#bug-reports) section.
+- **Machines whose log shows `Deploy-WimTransactional ... copy failed - restoring rollback copy` and exits code 3 (`EXIT_FATAL`).** The transactional replacement caught a copy failure. The rollback copy was restored and hash-verified by `Deploy-WimTransactional` before it returned failure, so the previous WIM is in place on the active route — but both call sites (`Deploy-WimToPartition` and the OS-fallback deploy branch) treat any `$false` return as fatal and exit before `/setreimage` or `/enable` is attempted. The machine is left with WinRE disabled and the previous WIM in place; the next scheduled run re-attempts deployment. This branch is code-review-only in v48 and has not been exercised in the field. If a canary hits it, capture the full log per the [Reporting a bug](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CONTRIBUTING.md#bug-reports) section.
 
 - **Offline v48 machines.** A machine whose state file was written by v47 and whose next run is offline will have `$needInject = $true` forced by the DSI mismatch and will exit 2 with `Offline fallback: the machine requires a full update`, since a rebuild needs the live manifest. The `LocalInputsId` comparison does not fire on that path; it fires when a full-update-needing machine has a v48 state file and its hardware has drifted. The next online run writes the v48 state file and the anchor.
 - **Offline `LocalInputsId` mismatch (v48 patch 1).** A machine whose state file was written by v48 (with a `LocalInputsId`), whose next run is offline, and whose locally-observable deployment inputs have changed (hardware identity, OS build, CPU vendor/generation) will exit 2 with `Offline fallback: stored LocalInputsId <hash> does not match the current locally-computable inputs <hash>`. This is a protective deferral: the stored `DesiredStateId` no longer describes this machine. The machine is unchanged; bring it online so a fresh manifest can be fetched and a new DSI computed. Note that this check fires **before** the offline fast path evaluates the drift detector, so a machine with both a `LocalInputsId` mismatch and a metadata anchor mismatch reports the `LocalInputsId` line first.
@@ -1006,14 +941,14 @@ Everything else in v47 patch 2 is either a hardening fix on an error path — th
 
 ## Rolling back
 
-The script does not have an uninstall path. To disable it:
+Resolve any [pending deployment](troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5) first. Removing permanent maintenance affects future runs. It cannot reverse image or partition changes. Check the registered task name and action, confirm that no run is active and remove only the tasks created by your deployment.
 
 ```powershell
 schtasks /Delete /TN "WinRE Manager" /F
 schtasks /Delete /TN "WinRE Manager Weekly" /F
 ```
 
-The two deletions cover the `schtasks.exe` two-task form. The XML form above registers a single task named `WinRE Manager` with both triggers; a deployment that used the XML template needs only the first line. The second line is a no-op on an XML-deployed machine — `schtasks /Delete` will report the task not found — and is harmless.
+The two commands cover the two-task `schtasks.exe` example. The XML example creates only `WinRE Manager`, so use only the first command for that deployment.
 
 If the wrapper's install option was used, the task name is `Maintain Windows RE`:
 
@@ -1023,21 +958,9 @@ schtasks /Delete /TN "Maintain Windows RE" /F
 
 The wrapper's removal option (menu option **6 — Remove automatic maintenance**) performs the same unregistration.
 
-The state file, deferral marker, log, lock file, and any deployed recovery partition remain. The machine is in a healthy end state and Windows Update will continue to service the recovery image normally. The lock file at `C:\ProgramData\OEM\Logs\WinREManager.lock` is inert once the scheduled task is removed; it can be deleted manually if desired, and it will be recreated if the script is ever run again. The deferral marker at `C:\Recovery\OEM\winre_partition_deferred.json` is likewise inert; it can be deleted manually.
+Unregistering a task leaves the installed script, logs, state and disk layout in place. Verify the current registration independently. The wrapper installs `C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1`. Its directory can hold the backup catalogue, protected WIM and pending record. **Do not recursively delete it.**
 
-If the wrapper's install option was used, the installed copy at `C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1` is left in place after removal. Delete the containing directory manually if you want it gone:
-
-```powershell
-Remove-Item "C:\ProgramData\OEM\WinRE-Manager" -Recurse -Force
-```
-
-If a `WinRE Manager - Resume` scheduled task is present, it indicates an interrupted Repair or Restore; do not delete it manually unless you intend to abandon the interrupted operation. To remove it after resolving the interrupted state:
-
-```powershell
-schtasks /Delete /TN "WinRE Manager - Resume" /F
-```
-
-If you need to revert a machine to its pre-WinRE-Manager state, restore the partition layout from a backup. The script does not create one.
+The temporary `WinRE Manager - Resume` task has a separate purpose. Investigate [why it remains](troubleshooting.md#the-temporary-resume-task-is-still-registered-v49) before changing it. If you need the previous disk layout, use a verified disk backup. The manager's WIM backup alone cannot restore a partition table.
 
 To revert a `DesiredStateId` change specifically, see the "Rollback" subsections under "v44 patch 1 migration", "v45 patch 1 migration", "v46 patch 1 migration", "v47 patch 1 migration", "v48 patch 1 migration", and "v49 migration" above. To revert code from a patch that does not change the `DesiredStateId`, see the "Rollback for later non-bumping patches" subsection above.
 

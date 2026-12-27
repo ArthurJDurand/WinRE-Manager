@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="346" viewBox="0 0 680 346" role="img" aria-labelledby="title desc">
+  <title id="title">What to do after live Repair</title>
+  <desc id="desc">Find the production exit code, then follow its line. Check the result on success. Restart and verify for one. Read the reason for two. Stop and investigate for three.</desc>
+  <!-- Editable source. Match each numbered branch to the production exit contract in exit-codes.md. -->
+  <style>
+    text{font-family:"Segoe UI",Arial,sans-serif;fill:#193c53;font-size:17px}
+    .number{font-weight:700;fill:white;text-anchor:middle;font-size:20px}
+    .state{font-weight:700}
+    .line{fill:none;stroke:#55768d;stroke-width:2}
+  </style>
+  <rect width="680" height="346" rx="16" fill="#f1f6fa"/>
+  <rect x="22" y="18" width="247" height="50" rx="10" fill="#103650"/>
+  <text x="145" y="50" class="number">Find the exit code</text>
+  <path class="line" d="M50 68V282q0 12 12 12h26M50 108h38M50 170h38M50 232h38"/>
+  <g fill="#55768d"><path d="M80 102l10 6-10 6zM80 164l10 6-10 6zM80 226l10 6-10 6zM80 288l10 6-10 6z"/></g>
+  <g transform="translate(95 83)">
+    <rect width="563" height="50" rx="10" fill="#e1f5ed" stroke="#92cbb6"/>
+    <circle cx="27" cy="25" r="17" fill="#067363"/><text class="number" x="27" y="32">0</text>
+    <text class="state" x="60" y="31">Success</text><text x="193" y="31">Check the final status and location.</text>
+  </g>
+  <g transform="translate(95 145)">
+    <rect width="563" height="50" rx="10" fill="#e1effe" stroke="#9bbfe5"/>
+    <circle cx="27" cy="25" r="17" fill="#225b9d"/><text class="number" x="27" y="32">1</text>
+    <text class="state" x="60" y="31">Restart</text><text x="193" y="31">Restart Windows, then check again.</text>
+  </g>
+  <g transform="translate(95 207)">
+    <rect width="563" height="50" rx="10" fill="#fff4dc" stroke="#ddbc78"/>
+    <circle cx="27" cy="25" r="17" fill="#92570f"/><text class="number" x="27" y="32">2</text>
+    <text class="state" x="60" y="31">Warning</text><text x="193" y="31">Read the reason and next action.</text>
+  </g>
+  <g transform="translate(95 269)">
+    <rect width="563" height="50" rx="10" fill="#fdebea" stroke="#e9b0a9"/>
+    <circle cx="27" cy="25" r="17" fill="#a23739"/><text class="number" x="27" y="32">3</text>
+    <text class="state" x="60" y="31">Fatal</text><text x="193" y="31">Stop. Keep the log and recovery files.</text>
+  </g>
+</svg>

@@ -1,5 +1,5 @@
 ---
-title: "Driver injection — WinRE Manager"
+title: "WinRE driver injection for Intel VMD, Dell, HP and Lenovo"
 description: "How WinRE Manager selects OEM WinPE and Intel VMD storage drivers, verifies storage support, and preserves foreign recovery images safely."
 ---
 
@@ -431,7 +431,7 @@ Software and virtual controllers (`InstanceId` starting with `{GUID}\` or `SWD\`
 
 ### Field status
 
-**The gate has never fired in the field.** It is a v49 addition and no logged run has reached it. A field log of the refusal is high-signal.
+**Recorded refusal.** An early Hyper-V trial stopped before partition changes because the INF parser missed a VMBUS match. After the fix, the control image booted and saw the Windows disk. See [the Hyper-V record](testing.md#recorded-hyper-v-validation).
 
 If the log shows the gate refusing a candidate, capture:
 
@@ -541,7 +541,7 @@ The machine is left exactly as it was before the run — WinRE is still in whate
 
 **Related to the v49 never-downgrade check.** The never-downgrade check runs after injection is confirmed complete. When it detects a downgrade, the whole candidate is discarded — dismounted with `-Discard`, `base.wim` and `winre_optimized.wim` removed, checkpoint rolled back to Step 2, `ForeignSourceAcceptedHash` recorded. The pipeline does not continue with a retained driver; there is no partial-normalize path in v49. See "The never-downgrade storage-driver check (v49)" above.
 
-**Related to the v49 pre-deployment storage-applicability gate.** The gate runs on every candidate the pipeline is prepared to deploy. A candidate that leaves any one of the machine's present SCSIAdapter-class devices without a matching INF is refused and discarded. The gate has never fired in the field; a field log of the refusal is high-signal. See "The pre-deployment storage-applicability gate (v49)" above.
+**Storage applicability.** A serviced candidate missing a match for a required controller is discarded. [Check the reported controller and INF](troubleshooting.md#the-pre-deployment-storage-applicability-gate-refused-the-candidate-v49) before retrying.
 
 **Related to the v49 provenance marker write.** After the applicability gate passes and after ResetBase, the pipeline writes the provenance marker (if the `LineageId` is not yet set, it generates one) into the mounted image at `Sources\Recovery\WinRE-Manager\provenance.json`. In v50 the marker's lineage portion is partially load-bearing: a marker whose `LineageId` matches a known current or historical lineage identifier authorizes the `Manager-Lineage` ownership class on a subsequent run via `Read-ProvenanceMarker`, and a marker whose `LineageId` matches no known value is treated as absent. The marker write does not affect the current run's decisions — no gate in the same run reads what was just written — and a write failure is logged and the pipeline continues.
 

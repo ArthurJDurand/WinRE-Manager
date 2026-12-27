@@ -68,11 +68,11 @@ Use mocked geometry tests and a disposable Windows VM for partition-path changes
 
 ### The remaining gated scope
 
-The residual corner is narrower than the v44 patch 7 residual: any failure in the post-deletion segment of `Ensure-AdequateRecoveryPartition` — after the old recovery partition has been deleted, on an encrypted C:, with no successful retry — can leave the machine with neither a dedicated recovery partition nor OS-fallback. The most common manifestations are `New-Partition` and `Format-Volume` failures; the whole-layout assertion, drive-letter availability, drive-letter assignment, in-place decryption of the new partition, the post-delete extension fallback, the post-delete geometry verification, the planned-extent-available re-check, and the deletion itself when the previous route cannot be restored all reach the same corner. Until the deliberate post-deletion failure test documented in [`docs/testing.md`](docs/testing.md) runs and its result is recorded, no further changes to the **post-deletion segment** of `Ensure-AdequateRecoveryPartition` — the `New-Partition`, `Format-Volume`, `Set-RecoveryPartitionAttributes`, and drive-letter-assignment steps and their failure paths — should ship.
+After the active recovery partition is deleted, a failure can leave the PC without WinRE. Encrypted Windows volumes cannot host the fallback. Changes to `New-Partition`, `Format-Volume`, `Set-RecoveryPartitionAttributes`, drive-letter assignment or their failure handling require a [deliberate post-deletion failure test](docs/testing.md#the-post-deletion-failure-test-gating) on a disposable machine. Record the actual route, geometry, retained files and retry result for the changed path.
 
-**The four v46 patch 2 hardenings are treated as inside the gate.** The four post-review hardenings — the pre-deletion resolver guard, the extension-fallback bucket cap, the layout-assertion fail-closed branch, and the deletion-failure partial-rollback reporting — modify the failure behaviour of the destructive sequence. Two of them (`New-Partition` sizing in the fallback branch, the entry condition to `Format-Volume`) unambiguously touch the post-deletion segment; the other two modify failure behaviour elsewhere in the sequence. All four are treated as gated. When the post-deletion failure test runs, its recorded result must list which of the four hardenings it exercised and which it did not; that is the right moment to revisit the scope, not before.
+**The four v46 patch 2 hardenings remain in scope.** Record whether a test exercised the resolver guard, extension-fallback bucket cap, whole-layout refusal and deletion-failure reporting. The patch 5 tests on adjacent GPT partitions exercised creation and formatting failures. They did not cover every hardening or disk layout.
 
-The gate also covers the eventual post-deletion-failure check, future refinements to the 2 GiB sanity ceiling that would touch the post-deletion segment (the ceiling itself is implemented and gates `Find-SuitableRecoveryPartition`, `Remove-StrayRecoveryPartitions`, and `Get-PartitionPlan`), and any other change that alters the destructive sequence after deletion.
+This also applies to future changes to the 2 GiB ceiling or other safeguards that alter the destructive sequence after deletion.
 
 **The v48-specific intervening-anchor logic is concentrated in the planning and pre-shrink stages.** The resize-target abstraction moves the pre-shrink target from C: to the anchor in the intervening case. The post-deletion sequence (`New-Partition`, `Format-Volume`, `Set-RecoveryPartitionAttributes`, drive-letter assignment) remains the shared recovery-partition path, with the relevant assertions (`Assert-RecoveryPartitionLayout`) and cleanup (`Remove-OrphanPartition`) operating against the validated resize target and boundary. The v48 development accepted the risk that the post-deletion segment has not been exercised under a deliberate failure on the intervening path, on the reasoning that the segment is the same code with different parameters; the 2026-10-06 field validation confirmed the happy path on the exact motivating layout. The deliberate post-deletion failure test remains the gate for future changes to the segment.
 
@@ -124,7 +124,9 @@ The wrapper also checks the volume root separately: TrustedInstaller is an accep
 
 ## Testing
 
-Before you submit:
+Start with the [isolated tests](docs/testing.md#run-the-isolated-tests). The [Windows workflow](.github/workflows/validate.yml) checks text encoding, diagram XML, PowerShell syntax, partition arithmetic and the isolated suites. Update its expected suite names and totals when changing test coverage. Keep live machine checks separate.
+
+For changes that affect a real Windows installation, record relevant results from a disposable test machine.
 
 ```powershell
 # 1. Parser check — fail when ParseFile reports syntax errors

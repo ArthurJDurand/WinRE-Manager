@@ -1,5 +1,5 @@
 ---
-title: "State and idempotency — WinRE Manager"
+title: "WinRE Manager state files, pending repairs and retries"
 description: "Understand WinRE Manager state files, deployment identity, protected pending operations, checkpoints, retry delays and recovery-task lifecycles."
 ---
 
@@ -64,18 +64,18 @@ Any of the following cause the ID to change, which forces a full rebuild on the 
 - **v47 patch 2 is a narrow exception to the above.** It changes the DSI value on a machine whose padded `Win32_ComputerSystemProduct.Version` field is at least four characters long while its trimmed value is shorter than four (observed: ASUS machines that set the field to "1.0 "). The DSI inputs are unchanged; the value that enters the `HW` component has been normalised. Those machines rebuild once on their next scheduled run; all other machines continue on the fast path. See the v47 patch 2 Migration Note in `CHANGELOG.md` for the exact trigger class.
 - **v49 is not an exception — it bumps `ScriptVersion`.** The bump is the version boundary that converges the fleet on the v49 pipeline. It is documented as a `ScriptVersion` change because the release narrows what the pipeline will deploy: a `Foreign-With-Drivers` source is preserved as-is rather than stripped and re-injected, a storage driver that would be a version downgrade against one already present is not injected, and a candidate in which any one present SCSIAdapter-class device has no matching INF is refused by the pre-deployment storage-applicability gate. Each of these is a change to the recipe that materially alters the deployed artifact or the pipeline's deployment decision on at least some machines; the bump ensures every managed machine exercises the new pipeline once and every subsequent rebuild produces an image that is a function of the current recipe only. See the v49 Migration Note in `CHANGELOG.md` for the fleet behaviour and the rollback procedure.
 - A new WIM hash at the registered location. That is a separate check (see below), not part of the ID.
-- A Windows Update that changes the WIM inside the recovery partition without changing the OS build. The DSI is unchanged. Under v46 the fast-path WIM-hash comparison would have detected this; under v47 the metadata comparison will not, unless the update also bumped `Version` or `SPBuild`. This is the metadata-neutral DU residual, named in [CHANGELOG.md](../CHANGELOG.md) under the v47 patch 1 entry.
+- A Windows Update that changes the WIM inside the recovery partition without changing the OS build. The DSI is unchanged. Under v46 the fast-path WIM-hash comparison would have detected this; under v47 the metadata comparison will not, unless the update also bumped `Version` or `SPBuild`. This is the metadata-neutral DU residual, named in [CHANGELOG.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CHANGELOG.md) under the v47 patch 1 entry.
 - A change to the BitLocker policy or the target-preparation logic. The state file does not record BitLocker state; it records the deployment's identity and outcome.
 - A change to the recovery-partition classifier (the v44 patch 7 type-code-authority rule). The classifier affects the fast path's control-flow decision but not the identity of the deployment; a label-only partition on the OS disk changes whether the fast path fires, not what the state file records.
 - A change to the shrink-first ordering or the single-boundary geometry model (v45 patch 1). These change *how* the destructive path produces the target state, not *what* the target state is. The state file does not record partition-layout details.
 - A change to the pre-deletion resolver guard, the extension-failure fallback bucket cap, the deletion-failure rollback reporting, or the layout assertion's fail-closed branch (all v46 patch 2). These change *how* the destructive path fails and recovers, not *what* the target state is. The state file's schema and the fast path's conditions are unchanged.
-- The backup and restore actions introduced in v49 (`-Action Backup`, `-Action Restore`). They are standalone actions, not part of the repair pipeline. They read and write a backup directory and its `backup.json` sidecar. A backup does not touch the state file and does not change the deployment's identity. A restore replaces the WIM on the currently registered route; on successful completion it deletes the state file, the checkpoint file, and the partition deferral marker so the next repair run re-evaluates the machine from a clean slate. The seven DSI inputs themselves are unchanged — the deployment identity is a function of the inputs above, and none of them changes because a WIM was restored — but the recorded state file is deliberately removed to force a full re-evaluation.
-- The temporary crash-recovery scheduled task introduced in v49 (`WinRE Manager - Resume`). It is registered by a Repair or Restore run and deleted on clean completion. It is a per-run safety net, not a machine-state artifact, and it is not recorded in the state file. Its presence or absence does not affect the fast path. See "The temporary resume task" below for the lifecycle, the persist-signal list, and the v50 patch 4 staging flags.
+- Backup leaves the deployment state alone. Restore can invalidate it when the target changes or the original bytes cannot be verified. Neither action changes the DSI recipe.
+- Live Repair and Restore attempt to register the temporary `WinRE Manager - Resume` task when a script path and safe staging are available. Its lifecycle is independent of the DSI.
 - The stable install location introduced in v49 (`C:\ProgramData\OEM\WinRE-Manager\WinRE.ps1`). The installed copy is a persistent artifact on disk — a wrapper-managed file, not a state-file field. Its presence does not change the DSI; a machine that never installs the maintenance task and a machine that does will compute the same `DesiredStateId` for the same inputs.
 - The native-boot VHDX fail-closed gate introduced in v49. This default-Repair startup check is not a DSI input. It refuses a `File Backed Virtual` OS disk with another nonvirtual disk, or an indeterminate topology, before Repair partition/WinRE changes. Logging and staging can precede it; Backup and Restore dispatch before it. Guest disk-file format alone does not trigger refusal.
 - A change to the driver manifest's contents without a `version` bump. This is a manifest-authoring bug; production assumes the version field is maintained.
 
-`ScriptVersion` changes can cause fleet-wide re-evaluation. Correctness and recoverability determine whether a bump is appropriate; avoiding fleet work is not a reason to keep an insufficient identity scheme. The project documents changes to deployed WIM bytes, placement policy or DSI inputs in a migration note. Bug fixes to the main flow ship under the same version without a DSI change, and correct the affected machines on their next run without disturbing the rest. The [CHANGELOG.md](../CHANGELOG.md) carries the per-release record.
+`ScriptVersion` changes can cause fleet-wide re-evaluation. Correctness and recoverability determine whether a bump is appropriate; avoiding fleet work is not a reason to keep an insufficient identity scheme. The project documents changes to deployed WIM bytes, placement policy or DSI inputs in a migration note. Bug fixes to the main flow ship under the same version without a DSI change, and correct the affected machines on their next run without disturbing the rest. The [CHANGELOG.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CHANGELOG.md) carries the per-release record.
 
 The v44 patch 1, v45 patch 1, v46 patch 1, v47 patch 1, v48 patch 1, v49, and v50 patch 1 revisions are the deliberate exceptions. Each changes an input the `DesiredStateId` recipe depends on: v44 added `CPU` and `VMD` to the field list; v45, v46 patch 1, v47 patch 1, v48 patch 1, v49, and v50 patch 1 each changed the value of the `SCRIPT` field. Because the ID includes those inputs, the ID changes on every managed machine, and every managed machine performs one full-update pass on its next run before returning to the fast path. See the migration notes in `CHANGELOG.md`; rolling back any of these seven revisions to the preceding one likewise causes a one-time DSI mismatch and rebuild under the older behavior.
 
@@ -87,15 +87,15 @@ The v49 bump has a similar character: it is the version boundary that converges 
 
 Path: `C:\Recovery\OEM\winre_state.json`.
 
-The legacy state readers and writer do not authenticate the file's ACL or ancestor chain. Protect this file and its parents from untrusted modification: current and historical hashes and lineage values can authorize ownership decisions. The protected pending-deployment store is a separate boundary and does not establish the authenticity of legacy state. See [Security](../SECURITY.md#known-limitations-and-accepted-risks) for the accepted parent-directory policy and its consequences.
+The legacy state readers and writer do not authenticate the file's ACL or ancestor chain. Protect this file and its parents from untrusted modification: current and historical hashes and lineage values can authorize ownership decisions. The protected pending-deployment store is a separate boundary and does not establish the authenticity of legacy state. See [Security](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/SECURITY.md#known-limitations-and-accepted-risks) for the accepted parent-directory policy and its consequences.
 
 ### Schema
 
 ```json
 {
     "DesiredStateId":           "<64-char hex>",
-    "CurrentImageHash":         "<last positively manager-owned image SHA256, or null>",
-    "InjectedDriverSetVersion": "<manifest.version at deploy time>",
+    "CurrentImageHash":         "<last manager-owned image SHA256, or empty>",
+    "InjectedDriverSetVersion": "<driver set version, or empty>",
     "LastUpdated":              "yyyy-MM-dd HH:mm:ss",
     "PendingReboot":            false,
     "UsedOSFallback":           false,
@@ -115,11 +115,11 @@ The legacy state readers and writer do not authenticate the file's ACL or ancest
 
 `DeployedDiskNumber` and `DeployedPartitionNumber` are present only when the deployment reached a dedicated recovery partition. They are used by the pending-reboot path to re-point `reagentc /setreimage` at the correct location after a reboot. They are absent from an OS-fallback state file, because the fallback target is `C:\Recovery\WindowsRE` — a path, not a partition by number.
 
-`LastEnableResult` records the outcome of the last `reagentc /enable` attempt that reached a state-write point. Its values are `"ok"` (exit 0 and status confirmed `Enabled`), `"reboot"` (registration succeeded but a reboot is required), `"failed"` (generic hard failure), and `"bitlocker"` (the target recovery partition was BitLocker-protected, even after `Set-RecoveryPartitionReadyForWinRE` prepared it). `EnableFailureAttempts` counts *consecutive* terminal outcomes — both `"failed"` and `"bitlocker"` increment the counter. Both fields default to `"ok"` / `0` when absent, so a state file written by an earlier version of the script is accepted without triggering a rebuild.
+`LastEnableResult` and `EnableFailureAttempts` track terminal enable-only failures. A target preparation or general enable failure records `"failed"`, and a BitLocker refusal records `"bitlocker"`. Both increment the counter. The defaults are `"ok"` and `0`. Check `PendingReboot` and the pending deployment journal separately. The default `"ok"` alone does not confirm enablement.
 
-`DeployedWinREMetadata` (v47 patch 1) records the DISM servicing metadata of the WIM that was actually deployed, in the form `<Version>|<SPBuild>` — for example, `10.0.26100.9545|9545`. It is written at the end of every successful deployment and carried forward on non-deployment state writes via a script-scoped value, so a run that does not rebuild preserves the anchor. The v47 drift detector compares the currently-registered WinRE's DISM servicing metadata against this anchor; equality means no rebuild, inequality forces one. Microsoft documents that an LCU bumps `SPBuild` while the base `Version` may remain unchanged, so both are compared.
+`DeployedWinREMetadata` (v47 patch 1) records DISM servicing metadata when available, for example `10.0.26100.9545|9545` for `<Version>|<SPBuild>`. Non-deployment writes can carry this value forward. The normal drift check compares both fields because `SPBuild` can change while `Version` stays the same. A match alone says nothing about registration, layout or ownership.
 
-The field is absent on v46-and-earlier state files. Its absence forces a rebuild on the first v47 run because the drift detector has no anchor to compare against. The tradeoff of comparing metadata rather than the WIM hash is that a Dynamic Update may change a serviced image's contents without changing either field — the metadata-neutral DU residual, named in [CHANGELOG.md](../CHANGELOG.md) under the v47 patch 1 entry. The WIM hash remains in the state file as `CurrentImageHash`; it is used for LKG validation, copy verification, deployment verification, and the pre-`/disable` race detector, but it is no longer a rebuild trigger.
+The field is absent on v46-and-earlier state files. Its absence forces a rebuild on the first v47 run because the drift detector has no anchor to compare against. The tradeoff of comparing metadata rather than the WIM hash is that a Dynamic Update may change a serviced image's contents without changing either field — the metadata-neutral DU residual, named in [CHANGELOG.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CHANGELOG.md) under the v47 patch 1 entry. The WIM hash remains in the state file as `CurrentImageHash`; it is used for LKG validation, copy verification, deployment verification, and the pre-`/disable` race detector, but it is no longer a rebuild trigger.
 
 `LocalInputsId` (v48 patch 1) records a hash over the three deployment inputs observable on the local machine without a network fetch: hardware identity (`Manufacturer|Model|MachineType`), OS build, and CPU vendor/generation. VMD presence is deliberately excluded because its detection depends on the manifest's `requiredDevices` patterns, which the offline fallback does not have. The field is written by every `Write-WinREState` call and read only on the offline fallback path. On that path, the run recomputes the hash from the current machine and compares it against the stored value; a mismatch defers with `EXIT_WARNING` rather than taking the fast path with a `DesiredStateId` that describes a machine whose hardware or OS has since changed. The field defaults to `$null` when absent, so a state file written by a v47 or earlier script is accepted without forcing a rebuild — the next successful online run populates it.
 
@@ -129,18 +129,18 @@ The v46 patch 2 hardenings do not change the schema. The v47 patch 1 release add
 
 `Read-WinREState` is called once, near the top of the main flow, with the current `DesiredStateId`.
 
-- If the file does not exist → return all-`$null` / all-`$false` defaults, treated as "no state."
+- If the file does not exist → return defaults, treated as "no state."
 - If the file exists and `DesiredStateId` matches → return the parsed state. Log "State file accepted."
 - If the file exists and `DesiredStateId` does not match → return defaults, log "State file DesiredStateId mismatch - stale." The file is not deleted; the next write overwrites it.
 - If the file exists but cannot be parsed → return defaults, log "Failed to parse state file."
 
-Note: the stale file is left in place. If the next run also fails to reach a state-write point, the stale file stays. The next successful run overwrites it.
+A DSI mismatch leaves the stale file in place until a later write. The script can still read historical ownership hashes and lineage separately. They do not establish that the current deployment is up to date.
 
 `LastEnableResult` and `EnableFailureAttempts` are read with defaults of `"ok"` and `0`. A state file written by an earlier version of the script that does not contain these fields is accepted without triggering a rebuild.
 
 `DeployedWinREMetadata` is read as `$null` when absent. A v46-or-earlier state file lacks the field, and the null value forces a rebuild on the first v47 run — the drift detector has no anchor to compare against, so the run cannot take the fast path. This is the intended v46 → v47 transition; after one full update, the state file carries the anchor and subsequent runs evaluate against it.
 
-`LocalInputsId` is read as `$null` when absent. On the offline fallback path, a `$null` stored value means the state file predates v48 patch 1 and the drift check is skipped — the run proceeds as v47 did, with a WARN noting that the field is missing. On any online path the field is written but not read. A state file whose stored `LocalInputsId` does not match the current locally-computable inputs causes the offline fallback to defer rather than trust the stored `DesiredStateId`.
+If `LocalInputsId` is missing, the offline path logs a warning and skips this comparison. Older releases did not store it. A missing field alone does not identify the release that wrote the file.
 
 ### Partition deferral sidecar
 
@@ -152,7 +152,7 @@ The existing reason classes include both capacity refusals and execution/verific
 
 Capacity is checked against the actual required shrink and free-space reserve. Rounding the observed free space into a coarse bucket could hide the moment a machine becomes eligible; no such bucket is proof that another attempt must remain suppressed. Potentially transient execution failures use a bounded one-hour retry delay. This can delay another execution attempt even if an external condition changes during that hour; an already adequate dedicated route is verified/committed before backoff. Removing only the deferral marker requests immediate reassessment without deleting the pending operation. Indeterminate capacity or geometry reads do not authorize partition changes and remain eligible for later reassessment.
 
-The old route still has to satisfy the existing readable/observed-registration checks before suppression can be used. An adequate dedicated route makes an obsolete marker unnecessary. OS-fallback and an inadequate dedicated partition remain remediation conditions rather than healthy fast-path outcomes. An encrypted OS-fallback route is not accepted as functional.
+During pending deployment, only a matching DSI and `Execution` marker with a valid `RetryAfterUtc` in the next hour can delay a fresh partition attempt. During this delay, a run that entered in `Prepared` or can verify the previous route returns warning 2. Otherwise it returns fatal 3. A healthy dedicated fast path clears an obsolete marker.
 
 A deferral marker is not the pending-deployment record below. The marker can expire or be cleared as its conditions change; an unresolved pending record and its verified source must survive DSI changes and normal workspace cleanup. Do not delete either recovery artifact merely to reset the retry history.
 
@@ -200,25 +200,17 @@ When the manifest fetch fails after its retry budget (typically a DNS failure, a
 
 Recomputing the DSI offline would require the OEM pack version, which is resolved from the OEM map — a different gist, on the same unavailable network. The first implementation of the offline fallback attempted this and was wrong: on a fully offline machine, the OEM map fetch also fails, so the recomputed DSI contained `OEMPACK=NONE` versus the state file's `OEMPACK=A10`, and the fast path did not fire. The corrected implementation treats the state file's stored `DesiredStateId` as ground truth.
 
-The local safety checks are still fully enforced and do not depend on the manifest. Under v47, the fast-path conditions the offline path validates are the same as the online path: `$needInject` must be false, which requires the currently-registered WinRE's DISM servicing metadata (`Version` + `SPBuild`) to match the state file's `DeployedWinREMetadata` anchor, with no force-upgrade, no driver-version change, and no missing-anchor condition firing. The v46-and-earlier deployed-WIM-hash-vs-`CurrentImageHash` comparison no longer gates the fast path; the WIM hash remains in use for LKG validation, copy verification, deployment verification, and the pre-`/disable` race detector.
+Offline operation can still change the machine. A pending deployment takes priority over the ordinary manifest lookup. For an ordinary Repair without a usable stored DSI, manifest failure is fatal (3).
 
-The full set of offline fast-path conditions under v48 patch 1:
-
-- WinRE is `Enabled`.
-- The state file's `DesiredStateId` matches the stored value (used directly; the DSI is not recomputed offline).
-- The drift detector reports no change: the registered WinRE's servicing metadata matches the `DeployedWinREMetadata` anchor, and no force-upgrade, driver-version change, or missing-anchor condition applies.
-- The state file's stored `LocalInputsId` matches the current locally-computable inputs, or the stored value is `$null` because the state file predates v48 patch 1 (in which case the check is skipped and a WARN is logged).
-- Exactly one **type-coded**, adequately sized recovery partition on the OS disk holds the active image; OS-fallback is a remediation condition.
-
-The v49 pipeline narrowing does not add a new offline-path condition. The source-ownership classification, the never-downgrade storage-driver check, and the pre-deployment storage-applicability gate all run inside the full-update path, which the offline fallback does not reach; the native-boot VHDX gate precedes offline fallback on the default Repair path. Backup and Restore dispatch earlier. A VHDX-backed guest is not refused merely because its storage is a virtual-disk file.
-
-If all offline conditions pass, the fast path fires and the run exits `EXIT_WARNING` (code 2) because `$Script:offlineFallback = $true` is set. The state file may be rewritten by the fast path to clear stale counters, exactly as it would online; that rewrite preserves the stored `DesiredStateId` and the `DeployedWinREMetadata` anchor. If any condition does not hold, the run exits `EXIT_WARNING` before the full-update pipeline, having done nothing. If the state file does not exist at all, the run throws and exits `EXIT_FATAL` — a first deployment requires the live manifest to compute the initial `DesiredStateId`.
+- If the current `LocalInputsId` differs from the stored value, the run defers (2). A missing value produces a warning and skips this check. The script cannot recompute manifest-dependent VMD detection offline.
+- The healthy fast path still requires enabled WinRE on a single adequate, type-coded recovery partition on the OS disk. A matching accepted foreign image can pass the image check without becoming manager-owned. The offline fast path reports warning 2.
+- A run can still attempt enable-only repair or relocate a verified image unchanged. If it needs full servicing, it defers (2) until the manifest is available.
 
 **The v46 → v47 transition on offline machines.** A v46-or-earlier state file lacks `DeployedWinREMetadata`. Its absence forces `$needInject = $true` regardless of network state — the drift detector has no anchor to compare against. On a machine whose first v47 run is offline, the offline guard then fires: the machine needs a full update, but the live manifest is required for that, so the run exits `EXIT_WARNING` without further work. **From the second v47 run onward**, the state file has the anchor written by the first successful online run, and the offline fast path can fire normally. The one-time cost of the v47 migration on offline machines is therefore: the first scheduled v47 run must happen while the machine can reach the driver manifest.
 
 The analogous transition for v49 is different, because the offline fallback uses the state file's stored `DesiredStateId` directly rather than recomputing it. A state file written under v48 has `SCRIPT=48` and a stored `DesiredStateId` that records that value; the offline path compares that stored value against itself, so the DSI-match condition holds and the fast path can fire. The run exits `EXIT_WARNING` because `$Script:offlineFallback` is set, not because a full update was forced. The v49 pipeline gates (source-ownership classification, never-downgrade check, storage-applicability gate) are not exercised on that first offline run; they are exercised on the next run with network, which recomputes the DSI and forces the v49 full-update pass.
 
-**The residual risk is substantially closed by `LocalInputsId` as of v48 patch 1.** A machine whose local hardware changed while offline — a CPU swap, or a motherboard replacement that changed `Manufacturer` / `Model` / `MachineType` — could under v44-v47 take the fast path with a stale `DesiredStateId`. The v48 patch 1 `LocalInputsId` field closes that: the offline path recomputes a hash over the three locally-observable deployment inputs (hardware identity, OS build, CPU vendor/generation) and defers with `EXIT_WARNING` when the stored and current values disagree. VMD presence is deliberately excluded because its detection depends on the manifest's `requiredDevices` patterns, which is precisely the input the offline fallback does not have; a VMD flip that occurs while the machine is offline therefore remains a documented residual of the offline fallback, not a case this field catches. See [CHANGELOG.md](../CHANGELOG.md) under v48 patch 1 for the shipped field, and [architecture.md](architecture.md) "LocalInputsId (v48 patch 1)" for the full mechanism.
+**The residual risk is substantially closed by `LocalInputsId` as of v48 patch 1.** A machine whose local hardware changed while offline — a CPU swap, or a motherboard replacement that changed `Manufacturer` / `Model` / `MachineType` — could under v44-v47 take the fast path with a stale `DesiredStateId`. The v48 patch 1 `LocalInputsId` field closes that: the offline path recomputes a hash over the three locally-observable deployment inputs (hardware identity, OS build, CPU vendor/generation) and defers with `EXIT_WARNING` when the stored and current values disagree. VMD presence is deliberately excluded because its detection depends on the manifest's `requiredDevices` patterns, which is precisely the input the offline fallback does not have; a VMD flip that occurs while the machine is offline therefore remains a documented residual of the offline fallback, not a case this field catches. See [CHANGELOG.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CHANGELOG.md) under v48 patch 1 for the shipped field, and [architecture.md](architecture.md) "LocalInputsId (v48 patch 1)" for the full mechanism.
 
 ### VMD-query-indeterminate deferral does not write state (v44 patch 6)
 
@@ -230,25 +222,19 @@ The consequence is that a machine with a valid state file that takes the VMD-que
 
 `Write-WinREState` is called from:
 
-- The fast path when `PendingReboot`, `RepairAttempts`, `EnableFailureAttempts`, or a non-`"ok"` `LastEnableResult` was carried in from a previous run and needs clearing.
+- The fast path when stale `PendingReboot`, `UsedOSFallback`, `RepairAttempts`, `EnableFailureAttempts` or `LastEnableResult` values need clearing.
 - The enable-only path, to record the registration result. On a terminal outcome — `"failed"` from a generic enable failure, `"failed"` from a target-preparation failure, or `"bitlocker"` — the counter is incremented and the state file is written with the corresponding `LastEnableResult`. On `"reboot"` the state file is written with `PendingReboot = $true` and the counter reset to 0. On `"ok"` the enable-only path exits `EXIT_SUCCESS` (or `EXIT_WARNING` if a non-fatal warning flag was set) **without writing the state file**; the counter is not reset by the enable-only path on this outcome. The next run's fast path clears a stale non-zero counter, so the counter is reset one run later.
 - The pending-reboot path, to update the `PendingReboot` and `RepairAttempts` flags. A successful pending-reboot repair resets the enable-failure counter to 0; a reboot-required outcome keeps `RepairAttempts` and resets the enable-failure counter. **A target-preparation failure on the pending-reboot path does not increment `EnableFailureAttempts`** — the exclusion is deliberate, because immediately after a reboot the target partition's encryption state may be transiently indeterminate, and a preparation failure that would resolve on its own within one poll cycle must not be counted against the enable-failure threshold. The pending-reboot path is tracked exclusively by `RepairAttempts`.
-- The full-update path, after Step 6 succeeds. If the run's `$enableResult` is `"failed"` or `"bitlocker"`, the counter is incremented; on any other outcome it resets to 0. The loop-breaker checks the incremented value on the next run.
+- Deployment completion verifies the dedicated route, writes the state with the failure counter reset, then checks the saved identity, ownership and target before retiring the journal. A verified OS-fallback writes fallback state and retains the journal for dedicated repair. Deployment failures and reboot requests can leave recovery work pending independently of the enable-only counter.
 - Source-preservation outcomes (`Foreign-With-Drivers` or never-downgrade) record `ForeignSourceAcceptedHash` separately from ownership. In patch 5, preserving the bytes also evaluates the recovery layout and can enter unchanged-image deployment; it no longer implies an immediate exit before partition remediation.
 
-The enable-failure counter is incremented on both terminal outcomes. The distinction between `"failed"` and `"bitlocker"` is preserved in the state file so the operator can see *why* the enable step is failing, but the counter treats them the same way — a machine that keeps failing on the BitLocker error is in the same kind of loop as a machine failing generically, and both need the same manual intervention.
-
-The restore action (v49) does not call `Write-WinREState`. On successful completion it deletes the state file, the checkpoint file, and the partition deferral marker: the WIM on the active route has changed, and the recorded deployment identity is invalidated so the next repair run re-evaluates the machine from a clean slate. The state file's `DesiredStateId` value would be unchanged if it were left in place (the seven DSI inputs are unchanged), but the restore deliberately removes the state file so the next run does not trust a state that describes the pre-restore WIM. The backup action (v49) does not touch the state file; it writes a `backup.json` sidecar alongside its WIM copy, in the operator-supplied backup directory. The state file (`winre_state.json`) and the backup's sidecar (`backup.json`) are distinct files in distinct locations and serve different purposes: the state file records the deployment identity, and the backup's sidecar records the captured WIM's provenance for a future restore.
+Backup leaves the deployment state unchanged. Its separate `backup.json` sidecar describes the backup when available. Restore does not call `Write-WinREState`. When the target already matches the backup, Restore returns success without changing the state, checkpoint, deferral marker, registration or enablement. After replacement, it invalidates the three ordinary files so the next Repair reassesses the machine.
 
 A separate branch on the restore action (v50 patch 3) takes a different path from the success case. When `Deploy-WimTransactional` returns `$false`, the branch captures the target WIM SHA256 from before the deploy attempt and again after the failure. When the two hashes are equal - the target is untouched, or the transactional rollback restored it and hash-verified it - the branch preserves the state file, checkpoint, and deferral marker, because those files still describe the target content. When the two hashes differ, or either hash is unavailable (`Get-LiveWimHash` returns `$null` for both absent and unreadable), the content of the target cannot be proven unchanged, and the branch invalidates the three markers so the next run does not trust stale state. The resume-task persist flag is set unconditionally in the invalidate branch, because `reagentc /enable` returning `ok` establishes only that reagentc reports Enabled, not that the target WIM bytes are intact.
 
-Before writing, the function checks `$Script:GeometryRestoreFailed`. If that flag is set — meaning a post-shrink or post-delete failure left C: at a geometry the restore helper could not verify — the function **deletes** the state file (if it exists) and returns without writing.
+If `Write-WinREState` runs with `$Script:GeometryRestoreFailed` set, it attempts to delete the ordinary state file and returns without writing. A deletion error is logged. A failed deployment can also stop before that function runs, so **the presence of a state file is no proof that partition geometry was restored**.
 
-The deletion is deliberate: a state file must not record successful convergence while geometry restoration is unverified. An existing matching deployment identity is not evidence that the resize target returned to its original size. Patch 5 also retains the independent candidate and pending record and reports this condition as fatal; the next Repair must reassess actual topology rather than assume that rerunning will restore the geometry.
-
-The v46 patch 2 deletion-failure branch makes the flag's meaning more precise: the branch captures the `Restore-OSPartitionSize` result and the `Restore-PreviousWinRERoute` result separately and returns the distinct reason `recovery partition deletion failed; previous route restored but <resize-target label> geometry restore unverified` when only the route restored (the label is `OS partition (C:)` on the non-intervening path and `anchor partition (disk X part Y)` on the intervening-anchor path; v48 patch 1). The flag is set in that sub-case (by `Restore-OSPartitionSize`), the state file is deleted on write, and the operator sees an accurate reason string rather than a flattened "previous route restored".
-
-If the deletion itself fails, the failure is logged as an error. Manual intervention is then required to force a retry.
+Restoring the previous recovery route and restoring the size of C: or an intervening anchor are separate checks. A failure to verify geometry during deployment is fatal (3). Retain the pending record and protected candidate and inspect the actual disk layout before retrying.
 
 ### Idempotency via the state file
 
@@ -265,12 +251,12 @@ The v47 metadata comparison remains the normal image-currency check; hashes stil
 The enable-failure counter is checked near the top of the main flow, after the pending-reboot block and before the classifier runs:
 
 ```powershell
-if ($state.EnableFailureAttempts -ge 3 -and $state.LastEnableResult -in @("failed","bitlocker") -and $WinREState.Status -ne "Enabled") {
+if ($earlyLayout.Suitable -and $state.EnableFailureAttempts -ge 3 -and $state.LastEnableResult -in @("failed","bitlocker") -and $WinREState.Status -ne "Enabled") {
     # log "manual intervention required", remove the checkpoint file, exit EXIT_FATAL
 }
 ```
 
-This fires when `reagentc /enable` has failed terminally on 3 or more consecutive runs and WinRE is still `Disabled`. The purpose is to prevent a machine from silently retrying `/enable` forever when no amount of retrying will resolve the underlying cause — Audit Mode (before the Audit Mode guard was added), a broken ReAgent registration, a Windows component problem, or a recovery partition that the Device Encryption service keeps re-claiming. The `LastEnableResult -in @("failed","bitlocker")` condition means the loop-breaker fires for both terminal outcomes; the counter is the same for both, and the recovery is the same: resolve the underlying cause, delete the state file, re-run.
+On a suitable layout, three recorded terminal enable-only failures while WinRE is still disabled stop a live retry with fatal 3. This guard does not block earlier pending-deployment recovery or prevent correction of an unsuitable layout.
 
 The state file is left in place when the loop-breaker fires. The log message names the state file path and instructs the operator to delete it to reset the counter, once the underlying cause has been resolved.
 
@@ -284,20 +270,18 @@ Format: `Step|DesiredStateId|WorkDir|Flag|SourceHash`, one line, e.g. `4|a1b2c3.
 
 ### Purpose
 
-The checkpoint file exists to make a partially-completed full-update run resumable. If a run completes step 2 and then the machine is rebooted or the task is killed, the next run can resume from step 3 instead of redoing step 2. This saves time on slow machines and on slow networks. The checkpoint records the selected workspace so a reboot does not send the next stage to a different volume. If that volume is absent or below the 3 GiB reserve, the script discards the incomplete workspace and restarts at step 1 on another eligible volume. A valid workspace with insufficient space and no alternative causes a deferral; it is not deleted.
+The checkpoint records progress and the selected workspace. Some steps are intentionally repeated on resume. If the workspace volume disappears or falls below the 3 GiB reserve, the script can restart on another eligible volume. If a valid workspace is short of space and no alternative is available, the run defers and leaves the workspace in place.
 
 Workspace selection runs only after the healthy fast path, enable-only path, and offline deferral. It considers fixed NTFS volumes on allowlisted internal or virtual buses, excludes USB, SD/MMC, network, FireWire, Fibre Channel, unknown buses, recovery-typed and system partitions, and existing Temp/workspace reparse points, prefers a valid checkpoint workspace, and otherwise chooses the eligible non-OS volume with the most free space. With no valid checkpoint, it clears only canonical `X:\Temp\WinREWork` folders on eligible volumes before measuring space. On a fresh run, C: is used only when no eligible secondary fixed volume is available; a valid resume stays with its recorded volume while eligible. DISM, 7-Zip, and child-process temporary files are directed to the selected workspace. Servicing stages require a 3 GiB reserve. A verified `WIM_READY` resume requires 200 MiB because it no longer needs mount, download, injection, or export scratch. Both are admission thresholds, not hard upper bounds on workload size.
 
 ### Steps
 
-| Step | Meaning |
+| Stored step | Where servicing resumes after validation |
 |---|---|
-| 0 | No checkpoint. Start at step 1. |
-| 1 | Step 1 (WorkDir wipe) complete. Resume at step 2. |
-| 2 | Step 2 (base WIM) complete. Resume at step 3. |
-| 3 | Step 3 (mount/inject) complete. Resume at step 4. |
-| 4 | Step 4 (optimize) complete and `WIM_READY` recorded. Resume at step 5. |
-| 6 | Full-update path complete. The checkpoint is about to be deleted. |
+| 0 or 1 | Start with workspace cleanup in Step 1. |
+| 2 | Repeat Step 2, including base image acquisition when required. |
+| 3 | Re-enter Step 3 servicing when required, then export. |
+| 4 | With `WIM_READY`, the optimized WIM and a matching source, reuse the export for deployment. |
 
 The ordinary servicing checkpoint does not replay partial partition-and-deployment work. Patch 5 uses the separate pending-operation journal and protected candidate for that recovery. Resume validates the source and current topology and makes a fresh assessment; it does not replay a stored partition number or promise to restore deleted partitions. Interrupted replacement remains a machine-test requirement.
 
@@ -334,7 +318,7 @@ The validation runs once, after `Get-Checkpoint`, before the step guards. The ga
 
 An invalidated checkpoint is removed and `$cp` is re-read (returning a fresh `Step = 0`). The subsequent step guards then run against the invalidated state, and the run restarts from Step 1 as if there were no checkpoint.
 
-**Legacy Step 3 checkpoints.** A Step 3 checkpoint written by a v47 patch 1 build carries no source hash. The validator's `$cp.Valid -and $cp.Step -ge 3` gate fires on it, sees `$cp.SourceHash` is absent, and invalidates it, forcing a clean rebuild from Step 2 against the current source. This is the correct convergence for a machine whose checkpoint lineage cannot be proven under the patch 2 rules.
+**Legacy Step 3 checkpoints.** A v47 patch 1 Step 3 checkpoint has no source hash. The validator discards it and starts again at Step 1.
 
 **v49 does not change the checkpoint format or the source-hash binding.** The v49 source-ownership classification is a downstream decision that runs after source selection; it does not change what the checkpoint binds to. A checkpoint staged under a v49 run records the same source hash it would have recorded under v48 — the hash of the WIM the source-selection chain chose — and a resume under v49 evaluates the same `Select-BaseWinRESource` result.
 
@@ -363,40 +347,19 @@ The `WIM_READY` carve-out is deliberate. A step ≥ 4 checkpoint **with** the `W
 
 ### Checkpoint advance gating (v43 patch 4)
 
-The three checkpoint writes at steps 3, 4, and 6 are now conditional on `$Script:ImageInjectionComplete`:
-
-```powershell
-if ($Script:ImageInjectionComplete) {
-    Set-Checkpoint -CheckpointFile $CheckpointFile -Step N -DesiredStateId $DesiredStateId
-} else {
-    Write-Log "Checkpoint NOT advanced to step N - image injection did not complete; next run will retry step 3" -Level WARN
-}
-```
-
-On a healthy run the gate is a pass-through. When injection failed, the checkpoint stays at 2 and the next run re-enters step 3 and retries.
-
-This closes an interaction that was invisible to either mechanism in isolation: the checkpoint's job is "resume an interrupted attempt at the same target"; the state file's job is "record whether that target was actually reached." An unconditional checkpoint advance let a run's checkpoint say "past step 3" while its state file correctly said "not done," with no code path checking both at once. The gate aligns the two.
+The script advances to Steps 3 and 4 only when `$Script:ImageInjectionComplete` is true. If injection fails, the script resets to Step 2, discards the failed staging artifacts and stops before deployment. Only a completed export earns the `WIM_READY` flag.
 
 ### Checkpoint cleanup
 
-The checkpoint file is deleted:
+The script clears the ordinary checkpoint on the healthy fast path, on terminal enable-only and pending-reboot paths, and after verified deployment completion. Guards can also discard an invalid checkpoint. A reuse decision always depends on the recorded source and actual workspace.
 
-- After the fast path completes.
-- After the enable-only path completes (any outcome).
-- After the pending-reboot path completes.
-- After the full-update path reaches step 6.
-
-The checkpoint file is **preserved** when:
-
-- A deferral marker is honored and the deferred route is functional — the staged workspace and checkpoint are preserved alongside each other, because the deferred route is still functional and the staged image remains available for the eventual successful run.
-
-If a run is interrupted between `Set-Checkpoint -Step 6` and `Remove-ItemIfExist $CheckpointFile`, the checkpoint file persists. The migration guard handles this on the next run.
+There is no Step 6 checkpoint write in v50 patch 5. Once deployment is pending, its journal and protected candidate govern recovery even if the ordinary checkpoint is missing.
 
 ### VMD-query-indeterminate deferral removes the checkpoint (v44 patch 6)
 
 When the VMD hardware presence check is indeterminate, the run removes the checkpoint file before exiting `EXIT_WARNING`. This is deliberate: the deferral is a stop before any work is committed, and a stale checkpoint from an interrupted previous run would otherwise cause the next run to resume from a step that no longer reflects reality. Removing the checkpoint forces the next run to start from step 0, re-evaluate the VMD presence check, and proceed cleanly if the enumeration is now healthy.
 
-**The v47 pre-`/disable` race-detector abort rewrites the checkpoint to Step 2 rather than removing it, and removes `base.wim` and any stale `winre_optimized.wim`**, for the same reason: the staged work is tied to a source that has drifted, and resuming from a checkpoint bound to that source would defeat the abort's purpose. Two deferrals remove the checkpoint file entirely: the VMD-query-indeterminate deferral and the offline-fallback deferral (which fires when the manifest fetch fails and the state file indicates a full update is needed). Every other deferral path either preserves the checkpoint (the pre-shrink deferral marker path preserves it alongside the staged workspace) or leaves it intact by never having written one. The `active WinRE location is empty` (v48 patch 1) and `active WinRE location could not be resolved` (v46 patch 2; placement moved by v48 patch 1) deferrals are the notable non-removing cases: the checkpoint is left on disk, and the next run honors it — resuming from Step 4 via the migration guard's `WIM_READY` carve-out — but re-enters the resolver guard, which fires again and defers again until the registration is repaired. Because v48 patch 1 moved the guard before `reagentc /disable`, WinRE is still `Enabled` at the deferral; the old recovery partition and its registration are preserved intact.
+If `Ensure-AdequateRecoveryPartition` detects registered-source drift immediately before `reagentc /disable`, it resets the servicing checkpoint to Step 2. It removes `base.wim` and `winre_optimized.wim` only when there is no pending deployment. A failure of the disable command itself takes a separate route and geometry recovery path.
 
 ## The temporary resume task
 
@@ -440,18 +403,13 @@ Under `$PSCommandPath`-less invocation — gist bootstrap via `Invoke-RestMethod
 
 The state, checkpoint and deferral marker have independent lifecycles. Patch 5's pending record takes precedence over the ordinary combinations below: if it exists, validate/resume its protected candidate before interpreting these files as authority to clean scratch space or start another deployment.
 
-| State file | Checkpoint file | Deferral marker | Meaning | Next run behaviour |
-|---|---|---|---|---|
-| Absent | Absent | Absent | Fresh machine, never run. | Full update from step 1. |
-| Absent | Present, step < 3 | Absent | Interrupted run before injection. | Full update from step 1 or 2. |
-| Absent | Present, step ≥ 4 | Absent | Interrupted failed-injection run, or `GeometryRestoreFailed` deleted the state file. | Migration guard resets `$step` to 2. Full update from step 2. |
-| Present, matching | Absent | Absent | Inputs match a prior run; current route still needs assessment. | Fast path only for an Enabled, adequate dedicated layout; otherwise repair or reclassification. |
-| Present, matching | Absent | Present, matching | Historical deferral without a pending owner. | Reassess layout/capacity; an adequate dedicated fast path clears the obsolete marker. |
-| Present, matching | Present, step 3 (no WIM_READY) | Present, matching | Servicing checkpoint and historical deferral without a pending owner. | Validate the checkpoint; capacity is reassessed and execution backoff is checked when entering the pending deployment. |
-| Present, matching | Present, step < 3 | Absent | Interrupted run that matched the state file. Unusual. | Full update from step 1 or 2. |
-| Present, matching | Present, step ≥ 4 | Absent | Interrupted failed-injection run with a stale-but-valid state file. | Migration guard resets `$step` to 2 (because `$needInject` will be true). Full update from step 2. |
-| Present, matching | Present, `WIM_READY` | Present, matching | Staged optimized WIM and historical deferral without a pending owner. | Validate source/checkpoint binding before reuse; a marker alone does not authorize skipping layout assessment. |
-| Present, stale | Any | Any | The machine's `DesiredStateId` has changed. | Full update from step 1. The deferral marker is cleared on read. |
+| What the next Repair finds | What it does |
+|---|---|
+| Pending deployment | Verify the record and candidate first. Resume only when safe. |
+| Matching state | Assess the live image, enablement, layout and capacity before accepting the fast path. |
+| Missing or stale state | Reassess the current source and requirements. A stale identity cannot authorize the fast path. |
+| Servicing checkpoint | Check the DSI and workspace. At Step 3 or later, require a matching selected source. At Step 4, also check the optimized WIM and `WIM_READY` before reusing the export. |
+| Partition deferral | Reassess capacity. During pending deployment, honor a valid execution retry delay. |
 
 The existing writer uses a temporary file and replacement with retries. Patch 5 adds `-Durable` for state and journal writes: the temporary file is flushed with `FileStream.Flush(true)` before replacement. The independent candidate is also flushed before the journal can authorize mutation. Journal and final-state read-back check the expected values. This reduces partial-write exposure but does not establish a power-loss transaction across image, partition, registration and state changes. Existing unreadable or malformed pending records fail closed; real interruption and power-loss recovery require separate testing.
 
@@ -461,17 +419,17 @@ Under v47, a step-≥4 `WIM_READY` checkpoint whose fifth field is absent, or do
 
 The state file could in principle be a SQLite database, a binary blob, a Windows registry key, or a full configuration management system. The design uses a small JSON file on disk, written atomically, for four reasons:
 
-1. **Atomic writes are easy to get right with a temp file and a rename.** `Write-FileAtomically` writes to a temp file and calls `Move-Item`. The helper centralizes replacement and retries; it does not provide one atomic transaction spanning the disk layout, WIM, reagentc registration and all state files. A database would bring its own atomicity guarantees, but also its own machinery: a database engine to load, a schema migration path, and a file-format compatibility contract to maintain. The current design's atomicity is one helper function.
+1. **The writer centralizes replacement and retries.** `Write-FileAtomically` writes a temporary file and calls `Move-Item`. A file replacement cannot make disk changes and registration a single transaction.
 
-2. **The state is small.** It is a few hundred bytes on disk. A database is overkill for this size of data, and the schema has not grown significantly since the v43 generation.
+2. **The state is small.** One JSON object holds the deployment identity and outcome.
 
 3. **The state file is human-readable on purpose.** When a field engineer opens `C:\Recovery\OEM\winre_state.json`, they should see something they understand: a `DesiredStateId`, a WIM hash, an enable result, a failure counter. A SQLite database or a binary blob would not serve that requirement, and a field engineer diagnosing a stuck machine is exactly the scenario the state file is designed to support. The [troubleshooting.md](troubleshooting.md) playbook depends on it.
 
 4. **The ordinary state file has an operator reset path.** The loop-breaker recovery procedure tells the operator to delete the state file to reset the enable-failure counter. That reset applies to the ordinary state file after the cause is resolved; it does not authorize deleting an unresolved pending-deployment record or its candidate. A database would add ceremony to that reset without adding safety.
 
-The trade-off is that the script does not defend against an operator manually editing the state file. That is not a scenario the design needs to support; if you edit the state file, you own the consequences.
+Protect the ordinary state file and its parents from untrusted modification. The legacy state readers use the contents without authenticating the path. Manual edits can invalidate ownership and recovery decisions.
 
-**A separate durable-settings artifact (v50 patch 1; extended v50 patch 3).** The manager also maintains a machine-wide settings file at `C:\ProgramData\OEM\WinRE-Manager\manager.json`. It is not part of the deployment identity, is not read by `Read-WinREState` or written by `Write-WinREState`, and does not participate in the fast-path decision. It holds the backup-root catalogue read by `Cleanup-Backups.ps1`. The v50 patch 1 form owner-gated both read and write on the containing directory and its immediate parent (SYSTEM or Administrators, fail-closed on ambiguity). The v50 patch 3 form extends this to a full DACL check via `Test-PathTrustedForSystem`: the ACL owner is SYSTEM or Administrators, no Allow ACE grants a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller, and the config file itself is checked in addition to its containing directory and that directory's parent. The modify-capable mask differs by object class: on a directory it is `Delete | DeleteSubdirectoriesAndFiles | TakeOwnership | ChangePermissions`; on a file it adds `WriteData | AppendData`. The file-level check closes a pre-creation attack that a directory-level check alone would not: a non-admin who pre-created `manager.json` inside a SYSTEM-owned directory would pass a directory-only check, but the file-level check refuses it because the planted file is owned by the attacker, not SYSTEM. See [architecture.md](architecture.md) under "The eight state-carrying artifacts" for the full description, [SECURITY.md](../SECURITY.md) under "Manager config trust gate" for the security posture, and [deployment.md](deployment.md) for the fleet-operator view.
+**A separate durable-settings artifact (v50 patch 1; extended v50 patch 3).** The manager also maintains a machine-wide settings file at `C:\ProgramData\OEM\WinRE-Manager\manager.json`. It is not part of the deployment identity, is not read by `Read-WinREState` or written by `Write-WinREState`, and does not participate in the fast-path decision. It holds the backup-root catalogue read by `Cleanup-Backups.ps1`. The v50 patch 1 form owner-gated both read and write on the containing directory and its immediate parent (SYSTEM or Administrators, fail-closed on ambiguity). The v50 patch 3 form extends this to a full DACL check via `Test-PathTrustedForSystem`: the ACL owner is SYSTEM or Administrators, no Allow ACE grants a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller, and the config file itself is checked in addition to its containing directory and that directory's parent. The modify-capable mask differs by object class: on a directory it is `Delete | DeleteSubdirectoriesAndFiles | TakeOwnership | ChangePermissions`; on a file it adds `WriteData | AppendData`. The file-level check closes a pre-creation attack that a directory-level check alone would not: a non-admin who pre-created `manager.json` inside a SYSTEM-owned directory would pass a directory-only check, but the file-level check refuses it because the planted file is owned by the attacker, not SYSTEM. See [architecture.md](architecture.md) under "The eight state-carrying artifacts" for the full description, [SECURITY.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/SECURITY.md) under "Manager config trust gate" for the security posture, and [deployment.md](deployment.md) for the fleet-operator view.
 
 ### What the program lock does not replace
 
@@ -480,11 +438,9 @@ The v44 patch 4 program lock at `C:\ProgramData\OEM\Logs\WinREManager.lock` is s
 - **The program lock** enforces single-instance exclusion. It has no content. It is a `FileShare.None` handle that the Windows kernel refuses to grant twice; the handle is released on process exit and the file is left in place. It carries no information between runs.
 - **The state file** records the deployment's identity and outcome. It persists across runs, it is read at startup, and it is what the fast path validates against.
 
-The lock does not replace the state file, and the state file does not replace the lock. A machine that runs the script twice in a row has the same state file and the same lock file throughout; the lock is acquired, the fast path runs, the lock is released. The lock's only job is to prevent two concurrent instances from racing on the selected image workspace, the log directory, and the partition operations the script performs.
+All live actions attempt this lock. A lock-open `IOException` is treated as contention (warning 2). On other lock setup errors, Backup may continue with a warning. Live Repair and Restore require the exclusive handle. A leftover file alone says nothing about whether another instance is active. Never delete the file to bypass a running instance.
 
-**Deleting the lock file has no effect.** The lock is the open handle, not the file's existence. A second instance that opens the same path with `FileShare.None` will be refused by the kernel regardless of whether the file was present before. The file's presence on disk between runs is inert.
-
-**Deleting the state file is a legitimate reset operation.** The loop-breaker recovery procedure explicitly says to do it. Do not confuse the two.
+Resetting the ordinary state file is a separate procedure for the enable-only loop-breaker. Never delete a pending deployment or its protected candidate as part of that reset.
 
 For the design reasoning behind the file lock (kernel enforcement, DACL avoidance, automatic release on process termination, why a file handle rather than a named mutex), see [architecture.md](architecture.md).
 

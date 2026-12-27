@@ -48,7 +48,9 @@
     writes, program lock).
 
     Does NOT modify WinRE, partitions, BitLocker, drive letters, or the
-    state file. No admin required. All work is confined to $TestDir.
+    state file. Some checks need elevation for complete results.
+    Test files use $TestDir. Cleanup can also remove its empty Temp
+    parent. Each run replaces %TEMP%\WinRE-TestHarness.log.
 
     The harness uses Say / Write-Diag / Write-KV for its own output,
     which internally call Write-Host. CONTRIBUTING.md forbids Write-Host
@@ -4669,9 +4671,9 @@ if ($NonInteractive) {
     # v38: NonInteractive mode now runs the full System diagnostic
     # (Option 1) as well as the "All relevant" test set, so the
     # parser self-test -- including source-level mirror-binding
-    # assertions 18, 19, and 20 -- is exercised by CI. Before this
+    # assertions -- is exercised by unattended diagnostics. Before this
     # change the diagnostic was interactive-only, so a production-
-    # side mirror gap could pass CI silently.
+    # side mirror gap could escape unattended diagnostics.
     Say "NonInteractive mode: running System diagnostic and all relevant tests."
     Show-SystemDiagnostic
     Invoke-AllRelevant

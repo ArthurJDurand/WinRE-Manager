@@ -1,0 +1,12 @@
+title: WinRE Manager
+url: "https://arthurjdurand.github.io"
+baseurl: "/WinRE-Manager"
+plugins:
+  - jekyll-sitemap
+  - jekyll-relative-links
+defaults:
+  - scope:
+      path: ""
+      type: pages
+    values:
+      layout: default

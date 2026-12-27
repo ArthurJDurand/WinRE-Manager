@@ -1,0 +1,128 @@
+name: Validate
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    name: ${{ matrix.shell }} on Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check UTF-8 and common mojibake
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          $utf8 = [Text.UTF8Encoding]::new($false, $true)
+          $cp1252 = [Text.Encoding]::GetEncoding(1252)
+          # Detect punctuation and arrows misread as Windows-1252. PowerShell treats curly quotes as delimiters.
+          $symbols = 0x2013,0x2014,0x2018,0x2019,0x201c,0x201d,0x2022,0x2026,0x2190,0x2192,0x2212,0x2265,0xa7,0xb7
+          $garbled = foreach ($point in $symbols) {
+              [regex]::Escape($cp1252.GetString($utf8.GetBytes([string][char]$point)))
+          }
+          $bad = [regex]::new('[\x00\x80-\x9f\ufeff\ufffd]|' + ($garbled -join '|'))
+          $files = @(git -c core.quotepath=false ls-files)
+          if ($LASTEXITCODE -or !$files.Count) { throw 'Cannot list tracked files.' }
+          $textFiles = $files -match '^(LICENSE|\.editorconfig|\.gitattributes|\.gitignore)$|\.(md|html|ya?ml|svg|css|js|json|xml|txt|ps1|psm1|psd1|cmd|bat)$'
+          foreach ($file in $textFiles) {
+              $bytes = [IO.File]::ReadAllBytes($file)
+              try { $text = $utf8.GetString($bytes) } catch { throw "Invalid UTF-8 in $file." }
+              $needsBom = $file -match '\.(ps1|psm1|psd1)$'
+              if ($text.StartsWith([char]0xfeff) -ne $needsBom) { throw "Wrong UTF-8 BOM in $file." }
+              if ($needsBom) { $text = $text.Substring(1) }
+              if ($file -match '\.svg$') {
+                  $svg = [xml]$text
+                  if ($svg.DocumentElement.LocalName -ne 'svg') { throw "Missing SVG root in $file." }
+              }
+              $hit = $bad.Match($text)
+              if ($hit.Success) { throw "Check encoding in $file at character $($hit.Index + 1)." }
+          }
+          Write-Host "Checked $($textFiles.Count) tracked text files."
+
+      - name: Parse all PowerShell files
+        shell: ${{ matrix.shell }}
+        run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          $files = @(Get-ChildItem -File -Recurse -Force -Include *.ps1,*.psm1,*.psd1)
+          if (!$files.Count) { throw 'No PowerShell files found.' }
+          foreach ($file in $files) {
+              $tokens = $errors = $null
+              $null = [System.Management.Automation.Language.Parser]::ParseFile(
+                  $file.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count) { throw ($errors | Out-String) }
+          }
+          Write-Host "Parsed $($files.Count) PowerShell files."
+
+      - name: Check partition arithmetic with a synthetic disk
+        shell: ${{ matrix.shell }}
+        run: |
+          # Load the planning function only. No storage providers or production entry point.
+          $tokens = $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path scripts/WinRE.ps1).Path, [ref]$tokens, [ref]$errors)
+          $plan = $ast.Find({ param($node)
+              $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                  $node.Name -eq 'Get-PartitionPlan'
+          }, $false)
+          if ($errors.Count -or !$plan) { throw 'Cannot load Get-PartitionPlan.' }
+          . ([scriptblock]::Create($plan.Extent.Text))
+          $os = [pscustomobject]@{ DiskNumber=0; PartitionNumber=1; Offset=1MB; Size=32GB }
+          # A 4 GiB gap after the planned boundary exceeds the Int32 range.
+          $disk = [pscustomobject]@{ Number=0; Size=($os.Offset + $os.Size + 4GB + 1GB + 1MB) }
+          $result = Get-PartitionPlan -OSDisk $disk -OSPartition $os -Partitions @($os) -SizeMinBytes 8GB -BucketSizeBytes 1GB
+          if (!$result.Valid -or $result.ExtendBytes -ne 4GB -or $result.ShrinkBytes -ne 0) {
+              throw 'Large partition delta was calculated incorrectly.'
+          }
+
+      - name: Run isolated regression suites
+        shell: ${{ matrix.shell }}
+        run: |
+          # Review additions before running them. Keep live diagnostics and Repair out of CI.
+          $expected = @{
+              BackupCleanup = 29
+              DeploymentProviders = 25
+              DeploymentSafety = 131
+              HarnessBindings = 60
+              InfHardwareIds = 14
+              MaintenanceInstall = 65
+              OemPackHashes = 72
+              PartitionPreparation = 15
+              RestoreCleanup = 29
+              VirtualDiskSafety = 23
+              WinRELocations = 51
+          }
+          $suites = @(Get-ChildItem -Path tests -File -Filter 'Test-*.ps1' | Sort-Object Name)
+          if ($suites.Count -ne $expected.Count) { throw 'Check the suite list in validate.yml.' }
+          $engine = (Get-Process -Id $PID).Path
+          $total = 0
+          foreach ($suite in $suites) {
+              $required = $expected[$suite.BaseName -replace '^Test-', '']
+              if (!$required) { throw "Unlisted suite $($suite.Name)." }
+              Write-Host "::group::$($suite.Name)"
+              $lines = @(& $engine -NoProfile -NonInteractive -File $suite.FullName)
+              $code = $LASTEXITCODE
+              $lines
+              Write-Host '::endgroup::'
+              if ($code -ne 0) { throw "$($suite.Name) exited $code." }
+
+              # Each suite ends with a count. MaintenanceInstall also prefixes that line with PASS.
+              if ($lines.Count -lt 2 -or $lines[-1] -notmatch "\b$required\b") {
+                  throw "$($suite.Name) did not report its expected total of $required."
+              }
+              $passed = @($lines[0..($lines.Count - 2)] -cmatch '^PASS: ').Count
+              if ($passed -ne $required) { throw "$($suite.Name) reported $passed of $required passes." }
+              $total += $passed
+          }
+          $summary = "$total checks passed in $($suites.Count) isolated suites on PowerShell $($PSVersionTable.PSVersion)."
+          Write-Host $summary
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

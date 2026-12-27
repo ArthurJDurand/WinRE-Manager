@@ -1,393 +1,124 @@
 # WinRE Manager
 
-> Rebuild broken Windows recovery environments — on one machine, or ten thousand.
+Repair the **Windows Recovery Environment (Windows RE or WinRE)** on Windows 10 and 11. If Reset this PC says **“Could not find the recovery environment”** or `reagentc /enable` says **“The Windows RE image was not found”**, start here.
 
-**[Windows Recovery Environment (Windows RE or WinRE)](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-recovery-environment)** provides built-in tools such as Startup Repair and Reset this PC to help repair or reset Windows.
+[![Windows checks](https://github.com/ArthurJDurand/WinRE-Manager/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/ArthurJDurand/WinRE-Manager/actions/workflows/validate.yml)
+[![Release](https://img.shields.io/github/v/release/ArthurJDurand/WinRE-Manager?label=stable)](https://github.com/ArthurJDurand/WinRE-Manager/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-16715c)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5-b32962)](https://github.com/sponsors/ArthurJDurand)
 
-[![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B%20%7C%207.x-blue.svg)](https://github.com/ArthurJDurand/WinRE-Manager)
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-blue.svg)](https://github.com/ArthurJDurand/WinRE-Manager)
-[![Version](https://img.shields.io/badge/version-v50%20patch%205-blue.svg)](CHANGELOG.md)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa.svg)](https://github.com/sponsors/ArthurJDurand)
+**[Download v50 patch 5 (ZIP)](https://github.com/ArthurJDurand/WinRE-Manager/archive/refs/tags/v50.5.zip)** · [Find your error](https://arthurjdurand.github.io/WinRE-Manager/) · [Deploy to a fleet](docs/deployment.md) · [Test results](docs/testing.md#v50-patch-5-validation)
 
-📖 **[Full documentation →](https://ArthurJDurand.github.io/WinRE-Manager/)**
-
-WinRE Manager repairs, rebuilds, and maintains WinRE, which you can open through **Advanced startup** in Windows Settings. When a rebuild is required and the source image passes the applicable safety checks, it services `winre.wim`, applies the OEM and Intel VMD drivers the recovery environment needs — including the touchpad and input drivers that let a technician navigate WinRE without a keyboard — verifies the registered recovery route, and keeps the recovery partition correctly sized. It runs on one machine, or as a scheduled SYSTEM task across a managed fleet. Safe to re-run: a machine that needs no work takes an idempotent fast path that mounts no WIM, does not modify the OS-disk partition layout, and does not disable, re-register, or enable WinRE.
-
-**Having this problem?** If you're seeing **"Windows could not find the recovery environment,"** **"The Windows RE image was not found,"** **"Unable to reset, no recovery image,"** a failed `reagentc /enable`, a **recovery partition too small after a Windows Update** (`0x80070643`), or **"Startup Repair cannot repair this computer automatically,"** start with the diagnostics below. These symptoms can involve a missing or damaged recovery image, missing storage drivers, or insufficient recovery-partition space. Some have other causes: WinRE Manager does not repair every startup failure. See [What WinRE Manager fixes](#what-winre-manager-fixes) for the supported cases.
-
----
+[Windows RE](https://support.microsoft.com/en-us/windows/experience/backup-recovery/windows-recovery-environment) provides tools such as Startup Repair and Reset this PC through Advanced startup. WinRE Manager repairs those tools **from a running copy of Windows**. It does not start a reset or reinstall Windows. If your PC cannot reach the desktop, start with [Microsoft’s recovery options](https://support.microsoft.com/en-us/windows/experience/backup-recovery/recovery-options-in-windows).
 
 ## Just want to fix WinRE on your PC?
 
-**You do not need to know PowerShell, DISM, DiskPart, BitLocker, or Windows partitioning for the recommended method.**
+You need a Windows 10 or 11 **x64** PC and administrator access. No PowerShell commands are needed. On a work or school PC, check with your IT team first.
 
-1. **Download** the latest release: [github.com/ArthurJDurand/WinRE-Manager/releases/latest](https://github.com/ArthurJDurand/WinRE-Manager/releases/latest)
-2. **Extract** the archive.
-3. **Open** the `scripts` folder and double-click **`WinRE-Manager.cmd`**.
+1. **Open the menu.** [Download the ZIP](https://github.com/ArthurJDurand/WinRE-Manager/archive/refs/tags/v50.5.zip), right-click it and choose **Extract All**. Open the extracted folder, then `scripts`. Double-click **`WinRE-Manager.cmd`**. Keep the files together.
+2. **Check your PC.** Press **2** for **Test harness**. Follow the prompt to open the administrator window. In that second menu, type **1** and press **Enter** for **System diagnostic**. Read the results. Press **Enter**, then type **Q** and press **Enter**. Answer the cleanup prompt if it appears.
+3. **Preview the repair.** Back at the main menu, press **3** for **Preview plan (DryRun)**. If WinRE is healthy and you have no symptoms, stop here. If a check fails or the preview says it would defer, [look up the message](docs/troubleshooting.md#find-your-symptom) before continuing.
 
-The wrapper opens a menu grouped into sections:
-
-| Section | Option | What it does |
-|---|---|---|
-| **SAFETY** | **1 — Back up current WinRE** | Captures a byte-for-byte copy of the currently registered WinRE WIM plus a sidecar metadata file. Non-destructive. Recommended before any live repair. |
-| | **C — Clean up old backups** | Lists every backup under every registered backup location, shows per-backup size and total, and lets you delete one, several, or all. Requires typing `DELETE` to confirm. Always shown; the elevated session checks registered locations even when the default has no backup. |
-| **DIAGNOSTICS** | **2 — Test harness** | Read-only checks of your Windows recovery setup. Does not intentionally modify WinRE, partitions, BitLocker, or Windows system state, but may create and remove its own test artifacts under its working directory. |
-| | **3 — Preview plan (DryRun)** | Shows what the repair would do without making partition or WinRE changes. |
-| | **4 — Show recent log** | Prints the tail of the last run's log and offers to open it in Notepad. |
-| **MAINTENANCE** | **5 — Install automatic maintenance** | Registers a SYSTEM scheduled task that runs WinRE Manager on a schedule. |
-| | **6 — Remove automatic maintenance** | Unregisters the scheduled task. The installed script copy is left in place. |
-| **REPAIR** | **7 — Run WinRE Manager** | Performs the repair after showing a warning and requiring you to type `RUN`. |
-| **RECOVERY** | **8 — Restore WinRE from backup** | Writes a previously captured WIM back to the active route. Always shown; the restore screen accepts any directory containing `winre.wim` (the `backup.json` metadata file is optional), including one on an external disk. The elevated session checks registered locations and also allows an explicit path. |
-| — | **U — Open releases page** | Opens the GitHub Releases page in the default browser. Shown only when a newer version is available (checked live by the wrapper on first menu render, held for the life of the wrapper session). Nothing is downloaded by the wrapper. |
-| — | **Q — Quit** | Closes the wrapper. U and Q appear below the RECOVERY section, without their own section header. |
-
-The wrapper also shows two status lines at the top of the menu: one with the current backup state and whether the automatic-maintenance task is installed, and one with the current version comparison against the project's GitHub repository (`Up to date`, `Update available: vX patch Y`, `Dev build (ahead of release)`, or `not available` when the check cannot complete).
-
-**First-run workflow.** On a machine that has never run WinRE Manager, take the options in order: **2** (test harness) to confirm the current state, **3** (preview) to see what a live run would do without doing any of it, **1** (backup) to capture the current WinRE before anything changes, then **7** only after the preview looks reasonable.
-
-> **SmartScreen note.** Files downloaded from the internet carry the Mark-of-the-Web flag, and the built-in Windows zip extractor propagates it to the extracted `.cmd`. If double-clicking `WinRE-Manager.cmd` triggers **"Windows protected your PC,"** click **More info** → **Run anyway**. To clear the flag permanently, right-click the `.cmd` → **Properties** → tick **Unblock** → **OK**. Extracting with 7-Zip instead of the built-in extractor avoids the flag altogether.
-
-> **Why the wrapper, not a direct script invocation?** The wrapper keeps the menu open so you can run several operations in sequence without re-launching, gives you a chance to abort at any point before anything destructive happens, and elevates only the specific PowerShell script that needs it. The production script has its own fail-fast elevation guard for the case where it is invoked directly — but the wrapper is the recommended path for everyone.
+Only approve Windows prompts for files you trust. If Windows blocks the download or you are unsure of its source, stop and verify it against the [official release](https://github.com/ArthurJDurand/WinRE-Manager/releases/tag/v50.5).
 
 ## Before you run a live repair
 
-WinRE Manager is designed to fail closed and refuses layouts it cannot prove safe. But a live repair can modify Windows disk partitions, and it can remove type-coded recovery partitions on disks that are not the OS disk. **Back up important files before your first live repair.** If BitLocker or Windows Device Encryption is enabled, make sure you know where your **BitLocker / device-encryption recovery key** is stored.
+> **Back up your files and keep your BitLocker recovery key accessible off this PC.** Repair can resize partitions and replace recovery storage. Even a quick run can delete recovery partitions of **2 GiB or less on other eligible internal disks** without a second prompt. If you need those partitions, stop and [check which disks are affected](docs/recovery-partition.md#step-7--stray-recovery-partition-cleanup).
 
-**Run a dry run first.** Option **3 — Preview plan (DryRun)** reports the current health checks and planned repair stages without changing partitions, BitLocker or WinRE registration. It can write logs and fetch metadata. The full-update preview stops before building the image or executing the partition plan; read [Reading a dry run](#reading-a-dry-run) for its limits.
+Use stable power and close other disk management and backup tools. A preview can write logs and fetch metadata. It cannot predict the final partition layout, guarantee that a shrink will succeed or prove that WinRE will boot.
 
-**Watch for recovery partitions on non-OS disks.** Live Repair can remove type-coded recovery partitions of 2 GiB or less on eligible secondary internal disks. This policy responds to reported recovery problems on machines with multiple recovery partitions; their presence alone does not prove the cause of a Startup Repair failure. VM guests suppress this sweep, and USB and other unsupported-bus disks are preserved; see [the sweep boundaries](#safety-by-design). Disconnect an eligible secondary disk before repair if you want to keep its recovery partition.
+1. **Press 1 in the main menu** to save the current recovery image. Choose another drive if possible. The default is `C:\Backup\WindowsRE`. This saves the recovery image only. If it is missing or unreadable, [check the backup error](docs/troubleshooting.md#the-backup-action-failed-v49) and arrange a separate recovery option first.
+2. **Press 7 only when ready.** Read the warning, type **RUN** and press **Enter**. Approve the administrator prompt and let the run finish. Do not interrupt it.
+3. **Read the result.** Press **4** in the main menu to see the recent log. Follow the next action in the summary. Restart if asked, then check again. The diagnostic should show Windows RE **Enabled** with a recovery location. This confirms registration. Only a recovery boot tests whether it starts.
 
----
-
-## Who is this for?
-
-| You are | Start here |
-|---|---|
-| 💻 **A single-machine user**, repairing your own laptop | [Just want to fix WinRE?](#just-want-to-fix-winre-on-your-pc) above — download, extract, double-click `WinRE-Manager.cmd`. No PowerShell required. |
-| 🏢 **An IT admin or sysadmin**, deploying to a managed fleet | [Deployment](docs/deployment.md) — scheduled task XML, Intune, RMM, MDM. |
-| 🔧 **An MSP or sysadmin hosting your own inputs** | [Self-hosting](docs/self-hosting.md) — your own manifest, OEM driver maps, and base WIM repository. |
-
-All three drive the same control flow on every machine.
-
-```mermaid
-flowchart TD
-    Start["Windows 10 / 11 machine<br/>with a broken or missing<br/>recovery environment"]
-
-    Start --> Who{"Who is running<br/>WinRE Manager?"}
-
-    Who -->|"Personal PC"| Single["One-off repair<br/>on your own laptop"]
-    Who -->|"IT admin / sysadmin"| Fleet["Scheduled deployment<br/>across a managed fleet"]
-    Who -->|"MSP / advanced"| Hosted["Hosting your own<br/>manifest, maps, and base WIM"]
-
-    Single --> RunOne["Run WinRE-Manager.cmd<br/>Backup · Check · Preview · Repair"]
-    Fleet --> RunFleet["Deploy WinRE.ps1 as SYSTEM<br/>via Scheduled Task / Intune / RMM"]
-    Hosted --> RunHost["Configure your own<br/>self-hosted sources"]
-
-    RunOne --> Flow["Same control flow<br/>on every machine"]
-    RunFleet --> Flow
-    RunHost --> Flow
-
-    Flow --> Check{"What does it find?"}
-    Check -->|"Nothing to fix"| FP["Tier 1 · fast path<br/>no OS-disk changes"]
-    Check -->|"WinRE registered, disabled"| EO["Tier 2 · enable-only<br/>prepare volume · re-register"]
-    Check -->|"WinRE missing or broken"| FU["Tier 3 · full update<br/>plan · shrink · rebuild · deploy"]
-
-    FP --> Dedicated["DEDICATED WinRE<br/>on a dedicated recovery partition"]
-    EO --> Dedicated
-    FU --> Dedicated
-    FU --> Fallback["OS-FALLBACK WinRE<br/>on C: · constrained fallback"]
-
-    style Start fill:#1f6feb,stroke:#1f6feb,color:#fff
-    style Dedicated fill:#238636,stroke:#238636,color:#fff
-    style Fallback fill:#9e6a03,stroke:#9e6a03,color:#fff
-    style Hosted fill:#8957e5,stroke:#8957e5,color:#fff
-```
-
-> **Elevated** means an administrator PowerShell prompt — the current user with the Administrator token. **As SYSTEM** means running under the built-in `NT AUTHORITY\SYSTEM` account, which is how a scheduled task is configured. Production needs one or the other. The read-only test harness runs unelevated when invoked directly, but the recommended wrapper (`WinRE-Manager.cmd`) launches it elevated so BitLocker, partition, and DISM queries return complete data.
-
----
+If a repair stops partway through, **keep the pending files**. WinRE can be unavailable after its old partition is deleted. [Follow the interrupted repair guide](docs/troubleshooting.md#a-pending-deployment-needs-review-v50-patch-5) before retrying, restoring or downgrading.
 
 ## What WinRE Manager fixes
 
-WinRE Manager exists because "reinstall Windows" is not a repair. Every problem below is a real Windows failure mode where Startup Repair, Reset this PC, or `reagentc` cannot complete — and where the fix is a correctly serviced recovery image on a correctly sized recovery partition, not a new OS.
-
-### The errors you actually see
-
-Each row lists a reported error or status, a possible WinRE-related cause, and the applicable repair. The same message can have other causes.
-
-| What you see | Possible WinRE-related cause | What WinRE Manager does |
-|---|---|---|
-| **"Windows could not find the recovery environment. Insert your Windows installation or recovery media, and restart your PC with the media."** | WinRE is disabled, or `winre.wim` is missing from wherever `reagentc` points. | Rebuilds the WIM, deploys it, re-registers the recovery route. |
-| **"The Windows RE image was not found."** (`REAGENTC.EXE: The Windows RE image was not found`) | The recovery partition exists, but `winre.wim` inside it is absent, corrupt, or the wrong build. | Services a fresh image, verifies it by SHA256, deploys it, re-enables. |
-| **"Unable to reset, no recovery image."** | Reset this PC cannot find a bootable WinRE image to hand off to. | Restores the image and re-enables WinRE so Reset and Startup Repair work again. |
-| **"Could not find the recovery environment"** when starting Advanced startup | `reagentc` is registered to a partition or path that no longer exists. | Classifies the current route, rebuilds the image, restores registration. |
-| **"Windows RE status: Disabled"** in `reagentc /info` | WinRE is disabled; its image and registration may still be present. | Prepares an adequate existing target and re-enables when possible; otherwise repairs the image or recovery layout. |
-| **`REAGENTC.EXE: Operation failed: b7`** | `reagentc /enable` cannot create a BCD entry, usually after a disk layout change. | Rebuilds the recovery partition geometry, applies the correct type code, re-registers cleanly. |
-| **`REAGENTC.EXE: Unable to update Boot Configuration Data`** | The BCD store is inconsistent with the actual recovery partition. | Repairs registration and asserts the whole layout before re-enabling. |
-| **`reagentc /enable` fails with `0x4c7` (`ERROR_CANCELLED`)** | Windows is in Audit Mode, OOBE, or sysprep. | Detects this and defers before touching anything, then completes after OOBE. |
-| **`reagentc /enable` fails with `0x80070005` (Access Denied)** | The recovery partition has no accessible path, or a security descriptor is blocking it. | Assigns a temporary drive letter, prepares the volume, re-registers. |
-| **Windows Update fails with `0x80070643` — the recovery partition is too small for the serviced SafeOS image.** The well-known example is the Windows 10 update **KB5034441**; the underlying failure mode — recovery partition too small after Windows Update — is not KB-specific. | The recovery partition cannot hold the serviced SafeOS image. | Replaces it with a correctly sized partition — actual WIM size plus the Microsoft 250 MiB servicing margin — then re-deploys. |
-| **"Startup Repair cannot repair this computer automatically"** | The deployed WinRE lacks the storage-controller driver the machine needs, so it cannot see the OS disk. | Selects and injects the correct VMD package for the machine's CPU generation. See [Input and navigation drivers](#input-and-navigation-drivers) below. |
-
-### Input and navigation drivers
-
-A recovery environment that boots but cannot be navigated is barely a recovery environment. WinRE Manager injects the drivers that let a person actually use WinRE, and that let WinRE actually see the OS disk.
-
-- **Touchpad and input drivers.** OEM WinPE packs (Dell, HP, Lenovo) include the touchpad, keyboard, and input-controller drivers for the vendor's hardware. WinRE Manager resolves the correct OEM pack for the machine's model and injects it — so a technician on an HP consumer laptop can navigate WinRE with the touchpad instead of hunting for a USB keyboard.
-- **Intel VMD storage drivers.** On Intel systems configured to use VMD for storage — common on 12th-generation Intel and later laptops, including the HP 15 series — WinRE needs the appropriate VMD / RST storage driver to see the OS disk. Without it, Startup Repair and Reset this PC may fail to access the Windows installation and can surface errors such as `INACCESSIBLE_BOOT_DEVICE`. WinRE Manager detects VMD presence on the machine, resolves the right driver package for the CPU generation, and injects it when required.
-- **OEM WinPE packs, resolved per-machine.** Dell, HP, and Lenovo publish WinPE driver packs for their business models. WinRE Manager reads the machine type, resolves the correct pack, downloads and extracts it with the vendor's own extractor, and injects the applicable INFs.
-- **Injection verified, not assumed.** `Add-WindowsDriver`'s return shape is unreliable across DISM builds. WinRE Manager judges injection success by third-party driver-count delta plus an INF-basename cross-reference between the extracted package and the mounted image.
-- **Source-ownership classification (v49).** Every candidate source image is classified before the strip-and-reinject pipeline runs. A WIM that a vendor populated with its own third-party drivers is preserved as-is — the manager will not strip and re-inject over a foreign WIM it did not deploy. A manager-owned, manager-lineage, or in-box WIM is stripped to zero third-party drivers and re-injected with the current recipe.
-- **Pre-deployment storage-driver applicability gate (v49).** The gate runs inside Step 3, after injection is confirmed complete, before ResetBase and before the dismount. The manager verifies that every present SCSIAdapter-class device on the machine has at least one INF in the candidate image whose `HardwareID` or `CompatibleID` prefix-matches one of the device's IDs. A candidate that leaves any controller unmatched is refused, dismounted with `-Discard`, and deferred. The refusal exits `EXIT_WARNING` before any WIM is written to the active route — no Step 4, no partition work, no deployment. This was added after a field case where a machine's controller was not in the manifest and the earlier pipeline would have deployed a candidate with no driver for it — a recovery environment that boots but cannot see the OS disk.
-- **Never-downgrade storage-driver check (v49).** After injection completes and before ResetBase, the manager compares each storage-class driver in the final image against the pre-strip inventory, matched by INF basename. If any post-injection driver would be older than the source's version of the same basename, the entire candidate is discarded — not just the offending driver — the mounted image is dismounted with `-Discard`, the source is preserved, the state file records `ForeignSourceAcceptedHash`, and the run exits `EXIT_WARNING`. The response is deliberately conservative: the whole source is preserved rather than a partial fix.
-
-### Recovery partition geometry
-
-- **A missing recovery partition.** Some OEM images ship without one. WinRE Manager plans a replacement geometry, shrinks C: by the minimum required, and creates a dedicated recovery partition on the aligned boundary.
-- **An undersized recovery partition.** If the existing partition cannot hold the serviced WIM plus Microsoft's 250 MiB servicing margin, WinRE Manager replaces it. Insufficient free space can prevent a future WinRE update from installing.
-- **A recovery partition separated from C: by a data partition (v48).** A machine laid out as `C: | D: | Recovery` is now handled automatically: the manager identifies `D:` as an *intervening anchor*, validates it against a strict set of read-only safety conditions, shrinks it from the right, and creates a new recovery partition adjacent to the shrunk anchor. The scope is deliberately narrow — exactly one non-recovery partition between C: and the recovery partition cluster, no partition-moving, no anchor extension. Multi-intervening layouts (`C: | D: | E: | Recovery`) still defer stably with a named reason.
-- **A recovery partition on a non-OS disk.** Live Repair removes eligible type-coded recovery partitions from secondary internal disks, subject to the [sweep boundaries](#safety-by-design). This cleanup policy does not diagnose every Startup Repair failure.
-- **An OEM factory-restore volume carrying the recovery type code.** Recovery-typed partitions over 2 GiB are preserved for operator review — never deleted, never reused. Windows Setup recovery partitions are under 1.5 GiB; OEM factory volumes can be 7–20 GiB and may carry the same type code.
-- **Virtual OS disks (v49).** Guest disk format alone does not prevent dedicated recovery-partition repair in Hyper-V or VirtualBox. The current Repair startup gate refuses a `File Backed Virtual` OS disk when another disk is nonvirtual, and refuses indeterminate topology. This heuristic identifies configurations that may expose a backing host disk; it is not a blanket refusal of VHDX-backed guests. Backup and Restore dispatch before this gate.
-
-Because the plan rejects the entire layout when it detects an oversized recovery-typed partition on the OS disk, any run that requires a rebuild defers with `EXIT_WARNING` until the operator resolves the partition. The script will not silently accept a layout it cannot prove safe, and it does not write a retry-suppressing deferral marker for this condition.
-
-### Build drift and stale images
-
-- **Windows Update leaves the registered WinRE newer than the deployed one.** WinRE Manager compares the registered image's DISM servicing metadata against the last-deployed metadata recorded in the state file. Drift forces a rebuild; stability stays on the fast path.
-- **Hardware or deployment inputs changed** — a CPU swap, a Windows build change, or a VMD configuration change detected online. WinRE Manager recomputes the deployment identity and rebuilds the WIM against the new inputs. Offline, VMD state cannot be independently verified because its detection rules come from the downloaded manifest — a documented residual of the offline fallback.
-- **OEM pack or driver manifest version bumped.** The deployment identity changes and the machine rebuilds once. Healthy machines on the same inputs stay on the fast path.
-
----
+| Symptom | What to check |
+|---|---|
+| “Windows could not find the recovery environment”, missing `winre.wim` or Windows RE disabled | [Image location and registration](docs/troubleshooting.md#the-machine-has-no-recovery-partition-and-winre-is-disabled) |
+| Windows Update error `0x80070643` on a WinRE update such as the former KB5034441 | [Recovery partition size and free space](docs/recovery-partition.md#two-thresholds). This code has other causes too. |
+| WinRE will not enable because of BitLocker | [Recovery volume encryption](docs/troubleshooting.md#target-recovery-partition-could-not-be-made-unencrypted). Keep OS protection in place. |
+| Startup Repair cannot see the Windows drive, or input devices fail only in recovery | [Storage, Intel VMD and OEM drivers](docs/driver-injection.md). A missing driver is one possible cause. |
 
 ## How it works
 
-Three tiers of work. A healthy machine takes Tier 1; a machine with an enable-only repair takes Tier 2; only a machine that needs a full update takes Tier 3.
+![Repair checks the image and partition. It can keep a healthy setup, enable a ready image, or prepare and verify a deployment. A blocked repair needs review.](docs/assets/repair-paths.svg)
 
-```mermaid
-flowchart LR
-    Start["Run WinRE Manager"] --> Check{"What does it find?"}
-    Check -->|"Nothing to fix"| Fast["Tier 1 — fast path<br/>no WIM · no OS-disk partition · no reagentc mutation"]
-    Check -->|"WinRE registered, disabled"| Enable["Tier 2 — enable-only<br/>prepare volume · re-register"]
-    Check -->|"WinRE missing or broken"| Full["Tier 3 — full update<br/>prepare · plan · shrink · rebuild · deploy"]
-    Fast --> Dedicated["DEDICATED WinRE<br/>on a dedicated recovery partition"]
-    Enable --> Dedicated
-    Full --> Dedicated
-    Full --> Fallback["OS-FALLBACK WinRE<br/>on C: · constrained fallback"]
+A layout repair can move a usable image without changing its bytes. When servicing is needed, the manager can rebuild the image and add matching drivers. It records preserved third-party images separately from images it owns. [How Repair makes the decision](docs/architecture.md#the-pipeline)
 
-    style Fast fill:#238636,stroke:#238636,color:#fff
-    style Dedicated fill:#238636,stroke:#238636,color:#fff
-    style Fallback fill:#9e6a03,stroke:#9e6a03,color:#fff
-```
+### Safety by design
 
-- **Tier 1 — fast path.** Health checks pass, the state file matches the current inputs, the image is current, and exactly one dedicated recovery partition meets the reuse capacity and measured-free-space requirements. The run completes without mounting the WIM, modifying the OS-disk partition layout, or issuing a `reagentc` mutation. Runtime is dominated by Windows' own CIM and PnP enumeration. A fast-path run that exits 0 and does nothing observable is working as designed, not failing silently. To inspect what the fast path observed, run `Test-WinRE.ps1` Option 1; Option S reports whether the state file's `DesiredStateId` matches the ID production would compute right now, and displays the `DeployedWinREMetadata` anchor that production's drift detector compares against.
-- **Tier 2 — enable-only.** The image is current and its dedicated partition is adequately sized, but WinRE is disabled. The script prepares the target recovery partition, re-registers the image, and calls `reagentc /enable`. No partition geometry change, no image rebuild, no C: shrink.
-- **Tier 3 — update or layout repair.** The image needs servicing, WinRE is on the OS partition, or the dedicated recovery partition is inadequate. Layout repair copies an accepted foreign image or a current manager-owned image unchanged when no servicing is needed. A verified independent candidate and trusted pending-operation record precede partition work. When the active route is outside the deletion set, the new target is prepared and checked before switching registration. A failed transition retains recovery material and reports whether a usable route could be verified; it does not promise an automatically working fallback.
+The preferred location is a dedicated, unencrypted recovery partition on the Windows disk. The manager can decrypt the selected recovery volume. It does **not** change the Windows volume’s BitLocker state. A temporary `OS-FALLBACK` requires an actual creation failure, a fully decrypted Windows volume and further safety checks. Treat it as a warning.
 
-Full pipeline, checkpoints, and the state model: **[Architecture](docs/architecture.md)** and **[State and idempotency](docs/state-and-idempotency.md)**.
-
-## Design invariants
-
-The whole design is organized around four rules, in this order:
-
-1. **Never break Windows RE.**
-2. **Never leave a machine without a working recovery route** — to the extent the machine, its OS, and its storage stack allow.
-3. **Minimize the `reagentc /disable` → `reagentc /enable` window.**
-4. **Do no work unless needed. When work is needed, prepare everything before touching anything.**
-
-Rules 1–3 are **invariants**: no code change may weaken them. Rule 4 is the **working rule** — the discipline by which rules 1–3 are enforced on the fast path, the enable-only path, and the destructive path.
-
-Full hierarchy, enforcement tables, and reasoning: **[Architecture](docs/architecture.md)**.
-
-## Safety by design
-
-WinRE Manager's safety measures are implemented in the code rather than relying on operator assumptions. Each of the protections below is enforced by the script — not left to operator discretion.
-
-- **Idempotent fast path.** A healthy machine exits without mounting a WIM, modifying the OS-disk partition layout, or issuing a `reagentc` mutation. Runtime is dominated by Windows' own CIM and PnP enumeration.
-- **Plan before change.** A read-only geometry plan runs before WinRE is disabled or any partition is deleted. The plan refuses layouts it cannot prove safe, and names the offending partition when it does.
-- **Reversible failure window.** The C: pre-shrink runs **before** `reagentc /disable` and **before** any deletion. A failed pre-shrink leaves the old recovery route intact.
-- **Fail closed on the destructive sequence.** If the active WinRE route cannot be resolved, or the OS partition cannot be resolved for the layout assertion, the sequence stops before touching the disk. As of v50 patch 4, an indeterminate WinRE status at the Step 5 deployment site is also a fail-closed exit; the guard sets the resume-task persist flag and exits FATAL rather than proceeding to deployment without the normal assurance that WinRE was disabled.
-- **Transactional WIM replacement (v48).** The active route's WIM is preserved as a rollback copy before the new one is staged. On a copy failure, the previous WIM is restored from the rollback copy and hash-verified; a rollback-restore failure is reported separately.
-- **Source-ownership classification (v49).** Every candidate source WIM is classified before the strip-and-reinject pipeline runs. A foreign WIM with vendor-injected drivers is preserved as-is; the manager will not normalize a source it did not deploy. See the source-ownership bullet in [SECURITY.md](SECURITY.md) for the trust implications.
-- **Pre-deployment storage-applicability gate (v49).** Runs inside Step 3, after injection is confirmed complete, before ResetBase and before the dismount: every present SCSIAdapter-class device on the machine must have at least one matching INF in the candidate. A candidate that leaves any controller unmatched is refused, dismounted with `-Discard`, and deferred. The refusal exits `EXIT_WARNING` before any WIM reaches the active route.
-- **Never-downgrade storage-driver check (v49).** A storage driver that would be a version downgrade against one already present in the mounted image is refused by discarding the entire candidate — the mounted image is dismounted with `-Discard`, the source is preserved, the state file records `ForeignSourceAcceptedHash`, and the run exits `EXIT_WARNING`. The whole source is preserved rather than partially normalized.
-- **Native-boot VHDX fail-closed gate (v49).** Default Repair refuses the file-backed-OS/nonvirtual-disk topology before its partition and WinRE changes. Earlier logging and resume staging can occur. Backup and Restore dispatch before this gate; see [Recovery partition geometry](#recovery-partition-geometry).
-- **Non-OS-disk sweep suppression boundary (v50 patch 2; extended v50 patch 4).** `Remove-StrayRecoveryPartitions` suppresses its entire sweep when the running OS is inside a known hypervisor (matched against `Win32_ComputerSystem` Manufacturer/Model), and fails closed — suppresses — when the detection is indeterminate. On a physical machine the sweep runs as before, but any non-OS disk reported as `File Backed Virtual` is preserved individually: a mounted VHD/VHDX may contain another installation's recovery environment. This protects a host physical disk exposed to a guest via passthrough (Hyper-V) or raw disk access (VirtualBox), which `BusType` alone cannot distinguish from a genuine secondary internal disk. As of v50 patch 4, the sweep also applies the internal-bus allowlist (ATA, SATA, NVMe, RAID, SAS, Spaces, Virtual, File Backed Virtual, SCM) and preserves any non-internal-bus disk individually (USB, SD/MMC, iSCSI, Fibre Channel, unknown); the destructive sweep and the workspace selector now have symmetric internal-disk scoping. The OS-disk repair path is unaffected.
-- **Backup and restore (v49).** The wrapper exposes a byte-for-byte backup of the currently registered WinRE WIM, and a restore operation that writes a previously captured WIM back to the active route transactionally. Backup is non-destructive; restore validates the backup, resolves the current route, and uses the existing deployment machinery.
-- **Temporary crash-recovery task (v49).** Live Repair and Restore attempt to register a scheduled task that fires shortly after the next boot and once within the hour, allowing an interrupted operation to retry. Early refusals and DryRun do not register it. Clean terminal completion removes it; pending operations and unresolved failures can retain it. See [SECURITY.md](SECURITY.md) for the privileged-execution implications.
-- **Resume-script staging (v50 patch 3; extended v50 patch 4).** The SYSTEM crash-recovery task executes a staged copy of the running script placed at `C:\Recovery\OEM\Resume\WinRE.ps1` under an explicit DACL (SYSTEM and Administrators FullControl, inheritance disabled), rather than the script's original path. As of v50 patch 4, staging cleanup uses `Remove-StagingDirectorySafely`, which refuses reparse points, subdirectories, unexpected content, or a non-directory path. A warn-only parent-chain trust check logs when the parent ACL is imperfect but does not refuse registration; the residual risk — a local user with `Modify` on the parent chain can replace the staged directory between task registration and task execution — is documented in [SECURITY.md](SECURITY.md) and accepted rather than closed. Two script-scope flags (`$Script:ResumeStagingTaskInvalid`, `$Script:ResumeTaskCompromiseUnresolved`) force a fatal exit at `Main` when the staging path cannot be verified and an existing task cannot be positively confirmed as removed. The staged copy is byte-verified against the source and re-verified with `Test-PathTrustedForSystem` before the task is registered; the staging directory is removed on clean terminal exit at the same point the task is unregistered. A v50 patch 3 first revision that refused to register the task whenever the running script's own path, its directory, or the directory's parent failed a three-path `Test-PathTrustedForSystem` check shipped a false positive on every development checkout — any script running from a path a non-admin could write was refused, so the resume-task registration was disabled on every dev machine. The staged file and directory restrict direct modification by non-admin users, subject to the accepted parent-chain risk described above. Registration refusal is non-fatal: the repair pipeline proceeds without the self-healing hook. See [SECURITY.md](SECURITY.md).
-- **Manager config trust gate (v50; extended v50 patch 3; extended v50 patch 4).** The machine-wide config file at `C:\ProgramData\OEM\WinRE-Manager\manager.json` is trusted only when its containing directory, its immediate parent, and the config file itself are all trusted, via `Test-PathTrustedForSystem` — the same check the resume-task guard uses. The v50 form verified only the ACL owner on the two directories; the extended form also rejects any Allow ACE granting a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller, and checks the config file itself so a non-admin cannot pre-create `manager.json` inside a SYSTEM-owned directory and supply hostile content. As of v50 patch 4, the helper skips `InheritOnly` ACEs. The stock `C:\ProgramData` ACL carries an inherited `CREATOR OWNER` ACE with `(OI)(CI)(IO)(F)` that, if treated as effective on the object itself, would false-positive on the stock ACL. `CREATOR OWNER` and `CREATOR GROUP` are deliberately not added to the trusted SID list — the fix is to skip ACEs that do not apply, not to trust their principals generally. The same logic exists in three copies (`WinRE.ps1`, `Cleanup-Backups.ps1`, `WinRE-Manager.cmd`), a maintainer invariant recorded in [CONTRIBUTING.md](CONTRIBUTING.md#the-three-copy-trust-check-invariant). An untrusted, unreadable, or unparseable config is treated as absent; backup root discovery falls back to the default. Writes are refused on an untrusted ancestor or an untrusted existing config file.
-- **Stable install location for the maintenance task (v49; hardened v50 patch 5).** The wrapper installs a SHA256-verified copy of `WinRE.ps1` under `C:\ProgramData\OEM\WinRE-Manager\` and registers the SYSTEM task against that copy. Untrusted permissions, reparse points or a hash mismatch prevent registration. Existing untrusted paths require operator review; the installer does not take ownership of them.
-- **Targeted.** WinRE is prepared on its *target* volume. C:'s BitLocker state is never modified by the script.
-- **Isolated workspace.** Scratch uses internal fixed NTFS volumes only. USB, SD/MMC, network, FireWire, Fibre Channel, and unknown-bus disks are excluded.
-- **Single instance.** A kernel-enforced file lock prevents two runs from colliding on the same machine.
-- **Architecture gate (v48).** The manager refuses to run on any architecture other than x64, before any state mutation.
-- **Elevation guard (v48 patch 2).** An unelevated launch is refused in milliseconds with a clear message — before the program lock, before hardware probes, before any network fetch.
-- **Typed confirmation.** The interactive wrapper requires typing `RUN` before the destructive path begins, and `RESTORE` before a restore operation.
-
-Full safety model — workspace selection, the pre-shrink window, the transactional WIM replacement, the deferral marker, the architecture gate, and the resume task: **[Architecture](docs/architecture.md)** and **[Recovery partition](docs/recovery-partition.md)**.
+Partition replacement is **not atomic**. The manager stages a verified image and a record of the operation before changing the layout. A temporary scheduled task can resume Repair after interruption. If staging or task registration fails, automatic recovery may be unavailable. [Recovery and failure limits](docs/architecture.md#safe-layout-repair-and-interrupted-deployment-v50-patch-5) · [Security model](SECURITY.md)
 
 ## Requirements
 
-- **Windows 10** (build 19041+) or **Windows 11** (build 22000+). Windows 11 24H2 and the 25H2 builds are explicitly supported.
-- **PowerShell 5.1** or **PowerShell 7.x**.
-- **x64 OS architecture.** The manager refuses to run on ARM64, x86, or any architecture whose token cannot be resolved. ARM64 support is not claimed.
-- **A topology accepted by the Repair gate.** Ordinary Hyper-V and VirtualBox guests are eligible. A `File Backed Virtual` OS disk with another nonvirtual disk, or an unresolved topology, returns a warning before Repair reaches partition or WinRE changes. Patch 5 retains this native-boot refusal; it does not establish that Windows partition APIs are unreliable on native VHDX. Backup and Restore have separate checks. *(v49)*
-- **Elevation or SYSTEM** for production. The read-only test harness runs unelevated when invoked directly; the recommended wrapper (`WinRE-Manager.cmd`) launches it elevated for complete query results. An unelevated launch of `WinRE.ps1` is refused in milliseconds with a clear `FATAL` message, rather than failing several minutes later at `Mount-WindowsImage`.
-- **7-Zip** at `C:\Program Files\7-Zip\7z.exe`. The script attempts installation via `winget` if missing.
-- **Internet access** to `gist.github.com`, `api.github.com`, `raw.githubusercontent.com`, `downloads.dell.com`, `ftp.ext.hp.com`, and `download.lenovo.com` for the first deployment on a fresh machine. On a machine whose state file is present and whose local safety checks pass, an outage does not prevent the run. All five external artifacts can be self-hosted; see **[Self-hosting](docs/self-hosting.md)**.
-- **Windows is in a normal-running state.** The script defers on OOBE and Audit Mode.
-
-There is **no BitLocker precondition on the OS volume**. The policy is target-volume-based: the enable-only and dedicated-partition paths do not depend on C:'s BitLocker state. Only the OS-fallback route does, because there the target volume *is* C:.
-
----
+- Windows 10 (build 19041 or later) or Windows 11 on x64, after Windows setup finishes. Repair refuses x86, ARM64 and unresolved architectures.
+- Windows PowerShell 5.1 for the menu. Direct script use also supports PowerShell 7 on Windows. Run production actions as administrator or SYSTEM.
+- For a fresh rebuild, allow at least 3 GiB free for the servicing workspace, plus space on the Windows volume for the protected image and room for any required partition changes. [Space checks](docs/recovery-partition.md)
+- Internet access for default downloads, or [internal mirrors](docs/self-hosting.md). Install [7-Zip](https://www.7-zip.org/) in its default location for extraction. The manager can attempt installation with `winget`.
+- Ordinary virtual machines can repair their own OS disk. Native VHD/VHDX boot with another nonvirtual disk and indeterminate storage topologies can trigger a [safety refusal](docs/troubleshooting.md#the-script-refused-to-run-because-the-os-volume-is-on-a-native-boot-vhdx-v49).
 
 ## Advanced usage
 
-> **Most users should not use the commands in this section.** Use `WinRE-Manager.cmd` instead. This section is for scripting, CI, and pinned-version deployments.
-
 ### Direct PowerShell invocation
 
-From the repository root, in an elevated PowerShell:
+From the extracted project root, use an elevated PowerShell window to preview Repair.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\Test-WinRE.ps1          # read-only, unelevated
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -DryRun       # elevated
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1               # elevated
+powershell.exe -NoProfile -File .\scripts\WinRE.ps1 -DryRun
 ```
-
-The examples above use Windows PowerShell 5.1 (`powershell.exe`). If you are running PowerShell 7, substitute `pwsh` for `powershell` — the script works with either, and the harness runs unelevated in both when invoked directly. The production script needs elevation or SYSTEM. (The recommended wrapper, `WinRE-Manager.cmd`, launches the harness elevated for complete query results — see the wrapper's menu description above.)
 
 ### Reading a dry run
 
-`WinRE.ps1 -DryRun` previews the Repair action. It reads current health, hardware and deployment inputs, can fetch metadata, and writes diagnostic output/logs. It does not change partitions, BitLocker, drive letters, WinRE registration, deployment state, checkpoints or deferral markers.
-
-Use the preview to inspect the selected control-flow path, calculated deployment identity and resolved driver recipe. Read warnings such as `Would defer` as conditions to investigate before a live repair. Elevation, x64 architecture and native-boot topology checks still apply; DryRun does not bypass them.
-
-A full-update preview stops before Step 1. It lists source selection, image classification, servicing, export and deployment as planned stages, without executing them. It cannot establish the eventual classifier verdict, driver applicability, shrink outcome, exact replacement geometry or recovery-boot success. Geometry details are logged only when the read-only partition-planning helper is reached; an estimated WIM size is not a measured final candidate size.
-
-The preview's exit code does not predict a live repair's outcome. Use the harness for additional current-state diagnostics and a disposable VM for live transition or failure testing. Avoid overlapping diagnostics with a live repair if you need a consistent snapshot of the machine's state.
-
-Backup and Restore are separate actions; the wrapper's preview option runs Repair with `-DryRun`.
+A full-update preview stops before preparing the image. It reports planned stages without proving driver compatibility, final image size or placement. A pending deployment takes precedence over ordinary servicing. [Preview limits and diagnostics](docs/testing.md)
 
 ### Backup and restore actions
 
 ```powershell
-# Backup — writes to a timestamped subdirectory of the supplied destination.
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -Action Backup -BackupPath "D:\WinRE-Backups"
-# Restore — point at the specific timestamped directory produced by Backup,
-# not the backup root. Substitute the directory reported by the backup run
-# (e.g. D:\WinRE-Backups\2026-10-09_143000).
-powershell -ExecutionPolicy Bypass -File .\scripts\WinRE.ps1 -Action Restore -BackupPath "D:\WinRE-Backups\<timestamp>"
+powershell.exe -NoProfile -File .\scripts\WinRE.ps1 -Action Backup -BackupPath "D:\WinRE-Backups"
 ```
 
-Backup captures a byte-for-byte copy of the currently registered WinRE WIM plus a sidecar `backup.json` recording the source hash, size, and DISM servicing metadata. Each backup destination is catalogued in `C:\ProgramData\OEM\WinRE-Manager\manager.json` so the Cleanup helper can discover backups without the operator re-specifying the path. Restore validates the backup, resolves the current route, and writes the WIM back transactionally — it does not create a new partition or invent a replacement route. A usable current WinRE route must already exist.
+Substitute your destination. For Restore, choose main menu **8** and select the timestamped folder containing `winre.wim`. A usable registered destination must already exist. If the image matches, Restore can return success even when WinRE is disabled. Use Repair for registration or layout issues. **C** removes selected old backups after confirmation. [Restore troubleshooting](docs/troubleshooting.md#the-restore-action-failed-v49)
 
-If the image already matches the backup, Restore reports success without replacing it or enabling WinRE. Run the default Repair action if WinRE is disabled or its recovery layout needs repair.
-
-### One-liners (no local clone)
-
-Save the script to a temp path and run it in a child process:
+For automation, replace the example path with the **specific backup folder** you verified. Restore replaces the current recovery image when its contents differ.
 
 ```powershell
-$p = "$env:TEMP\WinRE.ps1"
-Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ArthurJDurand/WinRE-Manager/main/scripts/WinRE.ps1' -UseBasicParsing -OutFile $p
-powershell -ExecutionPolicy Bypass -File $p -DryRun
+powershell.exe -NoProfile -File .\scripts\WinRE.ps1 -Action Restore -BackupPath "D:\WinRE-Backups\<timestamp>"
 ```
-
-Substitute the `Test-WinRE.ps1` URL to fetch the read-only harness, and drop `-DryRun` to run for real. The save-and-run form isolates the script in a child process, keeps your shell open, and exposes `$LASTEXITCODE` — the right shape for anything you care about. On PowerShell 7, replace `powershell` with `pwsh`.
-
-> **Do not pipe the fetched content to `Invoke-Expression`.** The script begins with a UTF-8 byte-order mark followed by a comment-based-help block. Piping the fetched text through `Invoke-Expression` does not strip the BOM before parsing, so the parser does not recognize the help block as a comment and fails on its content. The save-and-run form handles the BOM correctly because the file parser does. See **[Troubleshooting](docs/troubleshooting.md)** for the full explanation.
-
-> **Execution policy note.** The `-ExecutionPolicy Bypass` flag applies only to the child process running the script; it does not change your machine's execution policy.
-
-> **Trust note.** Downloading a script from the internet and executing it is convenient but you should be comfortable with the source. The URLs above all point to the project's own GitHub repository at `raw.githubusercontent.com/ArthurJDurand/WinRE-Manager`, over HTTPS. If you prefer, clone the repo and run the local copy — the code is identical. Pin a release tag for anything you deploy broadly.
 
 ### Fleet deployment
 
-Run `WinRE.ps1` as `NT AUTHORITY\SYSTEM` on a scheduled task. The deployment doc's XML template uses a boot trigger and a weekly trigger; the wrapper's install option (`WinRE-Manager.cmd`, option **5**) uses startup with a five-minute delay and a 30-day recurring trigger at 03:00, and pins the task to a stable installed copy of the script so the task survives deletion or relocation of the operator's local clone. Ready-to-paste task XML and MDM guidance are in **[Deployment](docs/deployment.md)**.
+Pilot first, then deploy as SYSTEM via a scheduled task, Intune or RMM. Main menu **5** installs automatic maintenance from a protected local copy. **6** removes the task and leaves that copy in place. Updating the extracted download alone does not update the installed copy. [Deployment](docs/deployment.md) · [Self-hosting](docs/self-hosting.md) · [State and retries](docs/state-and-idempotency.md)
 
-## Exit codes
+### Exit codes
 
-| Code | Meaning |
-|---:|---|
-| `0` | Healthy, or successfully repaired |
-| `1` | Reboot required to complete registration |
-| `2` | Warning, safe deferral, OS-fallback, or a non-fatal cleanup issue |
-| `3` | Fatal failure — investigate the log |
-
-Full matrix and orchestration policy: **[Exit codes](docs/exit-codes.md)**.
-
-## Current development version
-
-| Component | Version |
+| Production code | Next step |
 |---|---|
-| `scripts/WinRE.ps1` | **v50 patch 5** (review candidate) |
-| `scripts/Test-WinRE.ps1` (read-only harness) | **v40** |
-| `scripts/WinRE-Manager.cmd` | (interactive wrapper; rewritten in v49 patch 1) |
+| **0** · Success | Check which action completed. A preview does not perform Repair. |
+| **1** · Restart required | Restart, then verify registration. |
+| **2** · Warning | Read the reason. A preserved image can be verified, or work may still be pending. |
+| **3** · Fatal | Stop automated retries and inspect the log and recovery material. |
 
-**v49 patch 1** shipped the ASUS-incident containment work (source-ownership classification, never-downgrade, storage-applicability gate), the native-boot VHDX fail-closed gate, backup and restore, the crash-recovery task, and a rewritten wrapper. **v49 patch 2** corrected four instances of the same fail-open defect class and shipped the wrapper's helper scripts. Full history: **[CHANGELOG.md](CHANGELOG.md)**.
+[Full exit-code guide](docs/exit-codes.md) · [Troubleshooting](docs/troubleshooting.md) · [All documentation](https://arthurjdurand.github.io/WinRE-Manager/)
 
-**v50 patch 5** is the current development revision. It repairs inadequate recovery layouts while preserving image bytes when no servicing is needed, retains verified recovery material across interruption, strengthens cleanup guards and fixes harness source bindings. Prerelease evidence spans seven physical machines across two dated script snapshots. On 24 October, the tested production snapshot completed three further recovery replacements and four fast paths on HP and Lenovo hardware; diagnostics reported no failures. Disposable Hyper-V tests also verified deployment, two post-deletion failure/retry cases, automatic recovery after forced termination, an actual WinRE boot, foreign-image preservation during relocation, and native maintenance installation. See [patch 5 validation](docs/testing.md#v50-patch-5-validation).
+## Release and validation
 
-**v50 patch 4** is the latest published release; the development versions above await release. Ten fixes across the full-update failure paths, the trust-check helper's three copies, and the resume-task lifecycle. The headline changes: Step 5 now fails closed when the currently-registered WinRE status cannot be classified; twelve additional failure exits preserve the resume task; `Remove-StrayRecoveryPartitions` applies the internal-bus allowlist so a type-coded recovery partition on a USB, SD/MMC, iSCSI, Fibre Channel, or unknown-bus disk is preserved rather than deleted; the `Get-PartitionPlan` size arithmetic uses explicit `-gt` comparisons on `[int64]` operands, fixing a Surface Pro 3 crash where the vulnerable `[Math]::Max(0, —)` form threw on a >2 GiB extend delta; `Test-PathTrustedForSystem` skips `InheritOnly` ACEs, and the three-copy invariant is now a maintainer commitment in `CONTRIBUTING.md`; the resume-script staging lifecycle gained reparse-safe cleanup, a warn-only parent-chain check whose residual risk is accepted rather than closed, and two lifecycle flags that force a fatal exit when staging safety cannot be verified. The harness advances to v39. `ScriptVersion` remains 50, so no fleet-wide rebuild.
+[**v50 patch 5**](https://github.com/ArthurJDurand/WinRE-Manager/releases/tag/v50.5) ships with diagnostic harness **v40**. The deployment identity recipe is unchanged, so the patch alone does not force a fleet-wide rebuild. Inadequate layouts can still trigger repair.
 
-**v50 patch 3** was the previous release. It extends the manager config trust gate with the shared `Test-PathTrustedForSystem` helper (owner plus effective-DACL mask, split by object class) and replaces the v50 patch 1 resume-task protected-path guard with a resume-script staging design. The helper validates the owner and rejects any Allow ACE granting a modify-capable right to a principal outside SYSTEM, Administrators, or TrustedInstaller. The modify-capable mask differs by object class: on a directory it is `Delete | DeleteSubdirectoriesAndFiles | TakeOwnership | ChangePermissions`; on a file it adds `WriteData | AppendData`, because on a directory those two rights mean only create-new-file and create-new-subdirectory, not modify-existing. The release also closes the correctness gaps identified by independent review: the Restore action now preserves the resume task when it cannot confirm WinRE is enabled after a re-enable attempt (only `ok` counts, not `reboot`); `Remove-StrayRecoveryPartitions` positively verifies each deletion with a terminating re-query before recording success; `Get-GitHubBaseWinRE` rejects an empty archive-parts list with a named reason rather than indexing `$parts[0]` on an empty array; recovery-volume drive-letter normalization is scoped to the OS disk and fails closed on a provider error; `Add-ManagerBackupRoot` preserves volume roots (`E:\` no longer truncates to `E:`); and `Get-WorkDirCandidates` fails closed on a volume-enumeration error. The wrapper and helpers ship additional fixes: `Cleanup-Backups.ps1` rejects reparse-point backup directories during discovery and revalidates before deletion; Restore enumerates the manager config catalogue in addition to the default root and accepts WIM-only backups that production can restore; argument quoting doubles trailing backslashes in `Start-Process` paths; the cleanup helper returns a non-zero exit code when deletions fail; the Restore picker's config read is gated on the shared trust check; and `Cleanup-Backups.ps1` carries the full `Test-PathTrustedForSystem` port. A follow-up revision later in the same cycle closed four more defects. `Test-PathTrustedForSystem`'s ACE loop now fails closed on an unresolvable SID rather than silently skipping it, honouring the header comment's stated contract; the same fix was ported to the duplicated trust helper in `Cleanup-Backups.ps1` and the compressed inline trust check inside the wrapper's Restore `TARGET_COMMAND`. `Invoke-RestoreAction` now captures the target WIM's SHA256 before the deploy attempt and again on failure, and preserves the state file, checkpoint, and deferral marker only when both hashes are present and equal, invalidating them otherwise (the resume-task persist flag is set unconditionally in the invalidate branch, because `reagentc /enable` returning `ok` establishes only that reagentc reports Enabled, not that the target WIM's bytes are intact). `Cleanup-Backups.ps1`'s numeric-selection branch now handles the single-backup case correctly: `Sort-Object` returns a scalar `PSCustomObject` for a single-element pipeline, and the old `$backups.Count` range check rejected every numeric token when exactly one backup was present, so the branch now forces array semantics with `@($backups).Count` and collects indices in a typed `List[int]`. `ScriptVersion` remains 50, so no fleet-wide rebuild.
+- [Windows CI](https://github.com/ArthurJDurand/WinRE-Manager/actions/workflows/validate.yml) runs **514 isolated checks in 11 suites** on each of Windows PowerShell 5.1 and PowerShell 7.
+- [Field evidence](docs/testing.md#v50-patch-5-validation) covers **ten physical PCs** across multiple source snapshots. The [Hyper-V record](docs/testing.md#recorded-hyper-v-validation) covers a real recovery boot, failures after partition deletion, automatic resume and image preservation. It identifies exactly what ran and what remains untested.
+- The [changelog](CHANGELOG.md) contains release entries from v41 and a summary of v27–v40.
 
-**v50 patch 2** was the previous release. It fixes the GitHub Windows 10 URL builder for the restructured repository folder (`Win10/` — `Win10/x64/`), adds a non-OS-disk sweep suppression boundary for VM guests with passthrough disks, adds a `File Backed Virtual` disk protection inside that sweep, adds a per-driver diagnostic loop to the source-ownership classifier, and admits `SCSI` for the running OS volume only in the workspace candidate filter, covering the Hyper-V guest case without widening the write surface. `ScriptVersion` remains 50, so no fleet-wide rebuild. The harness advances to v37 with a mirrored hypervisor-detection helper (including the v50 patch 2 empty-metadata fail-closed guard), an Option 1 sweep-suppression preview, and a source-level assertion that the production function retains its shape.
+## Contributing and support
 
-**v50 patch 1** shipped the ownership-migration fix, the `manager.json` machine-wide config file, the destination-volume backup free-space preflight, the UNC resolution for mapped-drive backup paths, the resume-task protected-path guard, the two-level ownership check on the manager config directory, the empty-parent cleanup, and the aggregate stray-recovery summary line. `ScriptVersion` moved from 49 to 50 so the ownership migration fires on machines already on the v49 fast path — a machine that last deployed under v49 runs one full-update pass on its next scheduled run, then returns to the fast path.
+[Ask a question](https://github.com/ArthurJDurand/WinRE-Manager/discussions) · [Report a bug](https://github.com/ArthurJDurand/WinRE-Manager/issues/new/choose) · [Contribute](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Sponsor](https://github.com/sponsors/ArthurJDurand)
 
-Full release notes and migration steps are in **[CHANGELOG.md](CHANGELOG.md)**.
-
-## Field-tested hardware
-
-Selected results. Full per-machine evidence is in the [changelog](CHANGELOG.md).
-
-| Vendor | Model | OS | Result |
-|---|---|---|---|
-| ASUS | PRIME H510M-D (i5-11400) | Win11 26300 | v47 patch 1 — clean non-destructive migration from v46; two subsequent runs on the fast path |
-| AB8139 (DMI) | LX15PRO (Ryzen 7 5825U) | Win11 26300 | v48 patch 1 — first field validation of the intervening-anchor path on the exact `C: \| D: \| Recovery` layout that motivated it |
-| Dell | Pro Max 16 Premium MA16250 (Core Ultra 7 265H) | Win11 26300 | v47 patch 2 — full rebuild with Dell WinPE11 A10 OEM pack; 64 drivers injected; fast path on the second run |
-| ASUS | Vivobook X1504ZA (i3-1215U) | Win11 26300 | v47 patch 2 — C: actively encrypting at 91% during run; dedicated-partition path completed; new recovery partition not re-claimed by Device Encryption |
-| HP | EliteBook 8 G1i 16" (Core Ultra 5 235U) | Win11 26300 | v46 patch 2 — clean destructive rebuild; first field exercise of the build-drift log lines |
-| Lenovo | IdeaPad 3 15IAU7 (MT 82RK) | Win11 26200 | v46 patch 1 — the machine that motivated the plan-clamp fix; after state-file reset, second full update reached DEDICATED |
-| (VM) | Hyper-V Win11 GPT / Win10 MBR | Win11 26300 / Win10 19045 | v45 patch 1 — destructive path verified on the Win11 GPT VM; MBR attribute-application path verified on the Win10 MBR VM (reuse path, not destructive MBR) |
-
-The v44 patch 7 destructive path is field-verified on encrypted C: across eight distinct physical machines (Intel 12th–15th gen and AMD, Dell/HP/Lenovo/ASUS chassis). **v50 patch 1 was field-verified on 2026-10-12**: full-update, fast-path, and backup runs all produced clean logs; the ownership migration hash bridge fired; byte drift from the last deployment showed `NO`; and the temporary resume task registered and cleaned up on clean exit. `Test-WinRE.ps1` passed 20/20 on the same machine, including both source-level mirror-binding assertions. **v50 patch 2 was field-verified on 2026-10-13** on the same machine: three fast-path runs confirmed the new `v50 patch 2` banner and the new `Test-RunningInVirtualMachine` verdict line (`no known hypervisor signature (Manufacturer='ASUS', Model='System Product Name') -> treating as physical`); no regression, byte drift `NO`, exit code 0. **v50 patch 3 was field-verified on 2026-10-14** on a second test machine: the backup action ran end-to-end, the extended `Test-PathTrustedForSystem` mask accepted the stock `C:\ProgramData\OEM` ACL, `manager.json` was written with `BackupRoots count=2`, and the run exited 0. The resume-script staging design was exercised on the project's ASUS desktop test machine on the same day: the running script was staged to `C:\Recovery\OEM\Resume\WinRE.ps1`, SHA256-verified, registered against the temporary resume task, and removed with its staging directory on clean exit. **v50 patch 4 was field-verified on 2026-10-19** on the project's ASUS desktop test machine (PRIME H510M-D, i5-11400, Windows 11 build 26300): the fast-path run exited DEDICATED in 12 seconds; the warn-only parent-chain check fired on user-owned `C:\Recovery\OEM` and staging proceeded; the internal-bus scoping preserved the JMicron JMS539 USB disk (disk 5) with log line `preserved unsupported-bus: disk 5 (bus=USB)`; and the elevated `Test-WinRE.ps1 -NonInteractive` run returned 27/27, including the tightened check 18 and the new checks 21 and 22.
-
-Per-machine evidence, release-specific verification status, and outstanding coverage items are in **[CHANGELOG.md](CHANGELOG.md)** and **[Testing](docs/testing.md)**.
-
-## Documentation
-
-| Guide | Use it for |
-|---|---|
-| [Deployment](docs/deployment.md) | Scheduled tasks, MDM, fleet rollout, and deployment-time translations of the four design invariants |
-| [Self-hosting](docs/self-hosting.md) | Replacing the manifest, OEM maps, and base WIM repository with your own hosting |
-| [Architecture](docs/architecture.md) | The four design invariants, the pipeline, the control-flow invariants, and the state-carrying artifacts |
-| [Recovery partition](docs/recovery-partition.md) | Sizing, geometry planning, replacement behavior |
-| [Driver injection](docs/driver-injection.md) | OEM/VMD selection, downloads, validation, and the third-party driver strip stage |
-| [State and idempotency](docs/state-and-idempotency.md) | `DesiredStateId`, checkpoints, deployment state, deferral sidecar |
-| [Testing](docs/testing.md) | Read-only harness and recommended regression checks |
-| [Troubleshooting](docs/troubleshooting.md) | Log signatures and operator recovery steps |
-| [Exit codes](docs/exit-codes.md) | Full exit-code matrix and orchestration policy |
-| [Changelog](CHANGELOG.md) | Release history and per-machine field evidence |
-
-## Contributing
-
-Bug reports and PRs welcome. See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
-
-Questions and general discussion: **[GitHub Discussions](https://github.com/ArthurJDurand/WinRE-Manager/discussions)**.
-
-## Security
-
-For security issues, see **[SECURITY.md](SECURITY.md)**. Do not file public issues for vulnerabilities.
-
-## Sponsor
-
-If WinRE Manager saves you time: **[https://github.com/sponsors/ArthurJDurand](https://github.com/sponsors/ArthurJDurand)**
+Remove personal information, identifiers, keys and credentials from logs before sharing. [Report security issues privately](SECURITY.md).
 
 ## License
 
-MIT — see **[LICENSE](LICENSE)**.
+[MIT](LICENSE) covers WinRE Manager. Windows images and third-party driver packages retain their own licensing terms.

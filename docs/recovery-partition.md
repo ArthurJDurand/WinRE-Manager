@@ -1,21 +1,21 @@
 ---
-title: "Recovery partition lifecycle — WinRE Manager"
-description: "Recovery partition sizing, the single-boundary geometry model, the Int32-safe partition-plan arithmetic, the shrink-first destructive pipeline, and every deferral reason in WinRE Manager."
+title: "Windows recovery partition size, free space and repair | WinRE Manager"
+description: "Check WinRE partition space, understand the 250 MiB margin and learn why a Windows recovery partition resize may be deferred."
 ---
 
 # Recovery partition lifecycle
 
-This document covers how WinRE Manager decides what size a recovery partition should be, how it replaces one that is inadequate, and how it recovers if the destructive operations fail. The current design is the v45 patch 1 shrink-first pipeline, with the v46 patch 1 disk-end clamp applied to the geometry plan, the v46 patch 2 pre-deletion resolver guard and extension-fallback bucket cap applied to the destructive sequence, the v47 patch 1 three-source base-WIM selection and third-party driver strip stage applied to the image preparation that precedes the destructive work, the v48 patch 1 intervening-anchor handling and transactional WIM replacement applied to the destructive sequence and the deploy step respectively, the v49 source-ownership classification and native-boot VHDX fail-closed gate applied to the image preparation and the entry to the destructive sequence respectively, the v50 patch 2 non-OS-disk sweep suppression boundary applied to the Step 7 stray-recovery cleanup, and the v50 patch 3 positive post-deletion verification on the same Step 7 sweep.
+Use [Two thresholds](#two-thresholds) to check whether the current partition can be reused and how large a new one would be. Before a live repair, review [other disks](#step-7--stray-recovery-partition-cleanup) and the [risk of interruption](architecture.md#safe-layout-repair-and-interrupted-deployment-v50-patch-5).
 
 ## The invariant
 
 **The OS disk should have one adequate type-coded recovery partition.** The non-OS sweep is separately scoped and can intentionally leave protected recovery partitions on other disks.
 
-The type code is the partition's identity: GPT GUID `{de94bba4-06d1-4d40-a16a-bfd50179d6ac}` or MBR type code `0x27`. A partition detected only by its `Recovery` or `WINRE` volume label is not a recovery partition for any decision the script makes — the label is a hint, not an identity.
+Partition identity comes from GPT type `{de94bba4-06d1-4d40-a16a-bfd50179d6ac}` or MBR type `0x27`. A `Recovery` or `WINRE` volume label can help discovery and drive-letter cleanup. A label alone never authorizes partition reuse or deletion.
 
-The script enforces this on:
+Live Repair can run the [secondary disk cleanup](#step-7--stray-recovery-partition-cleanup) on these paths.
 
-- The idempotent fast path (read-only scan for strays, and type-coded count for the "exactly one" condition).
+- The fast path. Even when the OS disk needs no layout changes, the sweep can remove eligible recovery partitions on other disks.
 - The enable-only path (before the success or reboot-required exit).
 - The pending-reboot repair success exit.
 - The pending-reboot reboot-required exit.
@@ -66,7 +66,7 @@ The script uses two separate free-space thresholds, and it is important not to c
 (partition.SizeRemaining + existingWinreWimSize) >= (sourceWimSize + 250 MiB)
 ```
 
-The 250 MiB is Microsoft's documented WinRE servicing margin (KB5028997). It is the same threshold the OS's own pre-update WinRE check uses. There is no tolerance: 195 MiB is not accepted, and neither is any lower value.
+WinRE Manager requires 250 MiB of effective free space after replacing the image. Microsoft specifies 250 MB free for [KB5042320](https://support.microsoft.com/en-us/servicing/os/windows/2024/01/kb5042320-windows-recovery-environment-update-for-windows-10-version-21h2-and-22h2-january-9-2024), which replaced KB5034441. Windows Update error `0x80070643` alone cannot identify the cause.
 
 **New-partition sizing.** When the script creates a new recovery partition, the size is:
 
@@ -163,17 +163,17 @@ The clamp is stated in [architecture.md](architecture.md) invariant 18 and its r
 
 ## The OS partition resize sequence (v45 patch 1)
 
-The sequence below is the shrink-first pipeline. It replaces the v44 pipeline (in v44: disable, then delete → extend → shrink → create; the CHANGELOG's compact list shows only the destructive portion) with (plan → shrink → disable → delete → extend → create). What changed is **when** each step runs and **what happens if it fails**.
+When the active partition must be replaced, Repair plans the geometry and performs any required shrink before disabling WinRE and deleting the old partition. An extension, if needed, follows deletion. Creation, layout verification and formatting follow. Where a separate target is possible the old registration can remain enabled longer.
 
 **A note on numbering.** The substeps below (0 through 11) are the internal stages of `Ensure-AdequateRecoveryPartition`. They are not the same as the "eight steps" of the full-update pipeline described in [architecture.md](architecture.md); the eight-step pipeline is the top-level flow (Wipe WorkDir, Obtain base WIM, Mount and inject, Optimize, Ensure a suitable recovery partition, Deploy the WIM, Enforce the single-recovery-partition invariant, Final verification), and this document expands Step 5 into the substeps below.
 
 ### 0. Startup guards
 
-Two read-only startup checks run before any of the steps below.
+These checks apply to Repair before the partition plan. For dispatch order and pending operations, see [the pipeline](architecture.md#the-pipeline).
 
-**Audit Mode guard.** It reads `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State` → `ImageState` and defers with `EXIT_WARNING` when the value is present and is not `IMAGE_STATE_COMPLETE`. During Audit Mode, OOBE, sysprep generalize, and sysprep specialize, `reagentc /enable` is blocked by the OS with `ERROR_CANCELLED` (`0x4c7`, 1223) regardless of the correctness of the deployed WIM. The script defers before touching any partition. This guard runs before the hardware check, manifest fetch and deployment planning, after the elevation guard and program-lock setup. Under `-DryRun` the guard logs `Would defer …` and continues.
+**Windows setup state.** When `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State` reports an `ImageState` other than `IMAGE_STATE_COMPLETE`, the manager defers live Repair. Complete OOBE or exit Audit Mode through your normal setup process. DryRun can report the deferral and continue.
 
-**Native-boot VHDX fail-closed gate (v49).** The manager refuses to run destructive operations when the OS disk's bus type is `File Backed Virtual` **and** at least one other disk is on a physical bus — the native-boot VHD/VHDX topology, where the running OS disk is a VHD/VHDX stored on a host physical disk and the host disk appears to the running OS as a non-OS disk subject to the stray-recovery cleanup. A hypervisor guest whose entire storage stack is virtual (every other disk on `Virtual` or `File Backed Virtual`) is not refused. The existing refusal protects a file-backed OS disk with visible nonvirtual disks. It is not a blanket refusal of ordinary Hyper-V or VirtualBox guests, whose virtual disks commonly report a virtual controller bus. The gate exits `EXIT_WARNING` before any partition or WinRE change; the machine's state file is unchanged. The refusal is a stable deferral, not a transient failure: a genuinely VHDX-boot machine will continue to exit 2 on every run until the topology is supported or the machine is converted. The gate has no `-DryRun` carve-out — the topology is a property of the machine, not of the run mode.
+**Storage topology.** Repair, including DryRun, refuses a `File Backed Virtual` OS disk when another disk has a nonvirtual bus, or when topology cannot be determined safely. The refusal returns warning 2 before changing WinRE or partition geometry. Backup and Restore have separate checks.
 
 Under the v43 patch 5 (further revision 5) policy there is **no startup BitLocker gate**. The BitLocker decision is made where the action is taken, not at startup: the target volume is not known until the classifier has resolved the reagentc-registered location, and the OS volume's BitLocker state is irrelevant to the enable-only and dedicated-partition paths.
 
@@ -232,7 +232,7 @@ Two pre-shrink gates run first:
 
 Every attempt logs the pre-shrink size and target size. Every attempt is followed by `Assert-PartitionSizeAfterResize`, which confirms the partition landed at the target size within 1 MiB.
 
-If all three attempts fail, the script calls `Restore-OSPartitionSize -TargetSizeBytes $resizeTargetInitialSize -DiskNumber $resizeTarget.DiskNumber -PartitionNumber $resizeTarget.PartitionNumber` to restore the resize target to its pre-attempt size, and returns `Deferred` with `Reason = "pre-shrink failed"` and `RetrySuppressible = $true`. **The old recovery route is intact** — no partition was deleted and WinRE was never disabled. The machine is left exactly as it was found.
+If all three shrink attempts fail, the manager attempts to restore the original resize-target size. It reports `pre-shrink failed` with `RetrySuppressible = $true`. It has not disabled WinRE or deleted a partition at this point. Check the geometry verification result before retrying.
 
 If the shrink succeeds but the post-resize verification fails, the same restoration runs and the script returns `Deferred` with `Reason = "pre-shrink verification failed"` and `RetrySuppressible = $true`.
 
@@ -242,15 +242,15 @@ If the shrink succeeds and verification passes, the script re-reads the resize t
 
 Patch 5's `-PrepareBeforeDisable` mode defers this action when the active route is outside the deletion set. In that case the caller can prepare and hash-verify the dedicated target before switching registration. Replacement of the active recovery partition still needs the independent source and durable journal before mutation.
 
-If WinRE is currently `Enabled`, `reagentc /disable` runs. The script then verifies via `Get-WinREState` that the status is `Disabled`.
+When the active partition is in the deletion set and WinRE is enabled, the manager runs `reagentc /disable` and verifies that Windows reports `Disabled`.
 
 This step runs **after** the pre-shrink, in the reversible window's tail. If the disable fails, the script restores the resize target to its original size and calls `Restore-PreviousWinRERoute -PreviousState $stateBefore`. If the previous route is confirmed restored, the function returns `Deferred` with `Reason = "WinRE disable failed before deletion"` or `Reason = "WinRE disable verification failed before deletion"`. Otherwise it returns `$null` and the pending-deployment caller verifies the remaining route and retains recovery material. Neither deferral is retry-suppressed — the failure indicates a storage-level or OS-level condition, not a transient constraint.
 
 **Pre-`/disable` race detector (v47 patch 1).** Immediately before this `/disable` call — and before whichever other `/disable` site the execution reaches first — the race detector re-reads the registered WinRE's `Location`, `Version`, and WIM SHA256, and compares them against values captured at the start of the rebuild (`Get-RegisteredWinREFingerprint`). Any change — location, version, or hash — aborts before the disable.
 
-At this site the abort must first restore the resize target to its captured size, because the pre-shrink has already run. No partitions have been deleted yet and the old WinRE route is still intact, so no route restoration is needed. After the size restore, the script resets the checkpoint to Step 2, removes `base.wim` and any stale `winre_optimized.wim`, and returns `Deferred` with `Reason = "registered source changed before disable"`. The deferral is not retry-suppressed — the drift is a Windows-Update-driven transient, and the next run re-evaluates source selection.
+If the source changes, Repair attempts to restore the original resize-target size. No partition has been deleted at this stage. The immediate-disable path resets the ordinary checkpoint to Step 2 and reports `registered source changed before disable`. The deferred-disable path reports `registered source changed before target preparation`. An existing protected candidate and journal take priority over ordinary scratch cleanup.
 
-This is a **race detector, not a lock**. Microsoft does not document `reagentc /disable` as atomic with respect to Windows Update, so the microseconds between the re-read and the disable returning cannot be eliminated without moving work into the disable→enable window (which would violate Rule 3). The detector narrows the window from minutes to that residual. See [architecture.md](architecture.md) for the full rationale and [state-and-idempotency.md](state-and-idempotency.md) for the two capture states and their handling.
+A second check narrows the interval in which Windows Update can change the image. It cannot lock Windows Update out. Review the changed image and the [pending record](state-and-idempotency.md#pending-deployment-record-v50-patch-5) before retrying.
 
 ### Pre-deletion resolver guard (v46 patch 2; v48 patch 1 moved this guard ahead of the pre-shrink — it fires between steps 1 and 2, and is presented here for continuity)
 
@@ -368,7 +368,7 @@ Candidates in use are skipped, unless the letter is already owned by the target 
 
 **Preferred letter reuse.** If the current run has already held a drive letter on a recovery partition earlier in this run (tracked in `$Script:tempDriveLetters`), the caller selects that letter as the preferred letter; the helper tries it first, before falling back to a fresh one from `Get-AvailableDriveLetter`. Windows caches letter-to-volume mappings in `MountedDevices`; reusing a letter the script held earlier is more likely to succeed cleanly than picking a fresh one, and it avoids the assign-remove-reassign churn that can leave stale entries. The fallback chain is unchanged: if the preferred letter fails, the helper moves on.
 
-If no drive letter can be assigned — all 23 candidates fail, or the function bailed out early — the script calls `Remove-OrphanPartition` on the new partition and returns `$null`. The pending-deployment caller verifies the remaining route and retains recovery material. A helper failure does not authorize an unverified fallback.
+If assignment fails, the helper attempts to remove the new partition and restore the resize target. Inspect the log for the verified outcome.
 
 ### 10. Verify encryption state (early check)
 
@@ -386,7 +386,7 @@ This early check is defensive: the deploy step (Step 5 in the main flow) calls `
 
 `New-DirectoryIfNotExists "${assignedLetter}:\Recovery\WindowsRE"`.
 
-Return `@{ DriveLetter = $assignedLetter; DiskNumber = $osDisk.Number; PartitionNumber = $newPart.PartitionNumber }`.
+The helper returns `Status = "Created"` with the assigned letter, OS disk number and new partition number. The caller still needs to verify the image and registration.
 
 The function adds the assigned drive letter to `$Script:tempDriveLetters` before returning, so the caller can remove it at exit.
 
@@ -444,7 +444,7 @@ The helper is called at these sites:
 
 - The enable-only path, on the target recovery partition resolved from the reagentc location.
 - The full-update path, on the recovery partition returned by `Find-SuitableRecoveryPartition` or `Ensure-AdequateRecoveryPartition`.
-- The pending-reboot repair path, on the partition recorded in the state file's `DeployedDiskNumber` / `DeployedPartitionNumber`.
+- The pending-reboot repair path, on the resolved dedicated target if one is found.
 - Inside `Ensure-AdequateRecoveryPartition`, as a defensive early check described in step 10 above.
 - Inside `Restore-PreviousWinRERoute`, on the previous route's target partition, before the function re-registers and re-enables the route.
 - The v49 `-Action Restore` path, on the target recovery partition resolved from the current registered location, before the WIM is replaced. (Not applicable on the OS-fallback branch, where the target is C: and the OS-fallback gate applies instead.)
@@ -453,7 +453,7 @@ Each call is the same: if the target is unencrypted, return immediately; otherwi
 
 **The helper targets the recovery partition, not C:.** This is the v43 patch 5 (further revision 5) change. reagentc's BitLocker check is on the volume it is being asked to enable WinRE on, and that volume is the recovery partition on the dedicated-partition path and on the enable-only path. The script therefore prepares the recovery partition.
 
-**The OS-fallback route is different.** On the OS-fallback route, the target volume *is* C:, and the script does not prepare C: — it never runs `manage-bde -off` against the OS volume. Instead, the OS-fallback gate checks C:'s `VolumeStatus` and defers unless it is `FullyDecrypted`. C:'s BitLocker state is the operator's responsibility: complete decryption of C: (`manage-bde -off C:`) or wait for an in-progress decryption to finish.
+**OS-fallback.** The manager never decrypts C:. Last-resort deployment requires the Windows volume to be fully decrypted and additional route and geometry checks to pass. Do not disable OS encryption to force fallback. Investigate [why dedicated placement failed](troubleshooting.md#the-machine-is-in-os-fallback-and-stays-there).
 
 See [architecture.md](architecture.md) for the full policy and [deployment.md](deployment.md) for the operator-facing preconditions.
 
@@ -552,7 +552,7 @@ The script determines the style from `Get-OSDisk`'s `PartitionStyle` property an
 
 The v46 patch 1 plan clamp has been exercised on physical hardware in both directions: the Lenovo IdeaPad 3 15IAU7 that motivated the fix (plan rejected pre-clamp, accepted post-clamp, reached DEDICATED after a state-file reset), and clean-path verification on a Dell Latitude 3540 and an HP EliteBook 6 G1i 16" whose layouts took the no-blocking-partition branch without triggering the clamp.
 
-The v46 patch 2 pre-deletion resolver guard and the extension-fallback bucket cap are code-review hardenings. Neither has been exercised in the field. They remain gated on the same tests that gate the rest of the post-deletion segment, per [CONTRIBUTING.md](../CONTRIBUTING.md).
+The v46 patch 2 pre-deletion resolver guard and the extension-fallback bucket cap are code-review hardenings. Neither has been exercised in the field. They remain gated on the same tests that gate the rest of the post-deletion segment, per [CONTRIBUTING.md](https://github.com/ArthurJDurand/WinRE-Manager/blob/main/CONTRIBUTING.md).
 
 **v47 patch 1 coverage.** The v47 patch 1 non-destructive paths are field-verified on an ASUS PRIME H510M-D (2026-10-03). The v47-specific destructive-adjacent paths that remain unexercised on any storage are:
 
@@ -565,14 +565,14 @@ The v45 destructive-path VM test remains the recommended next step before broad 
 
 **v48 patch 1 coverage.** The intervening-anchor happy path is field-verified on the AMD Ryzen 7 5825U machine that motivated it (2026-10-06), on the exact `C: | D: | Recovery` layout. The anchor shrank by 200 MiB, the recovery partition was recreated at the planned offset, and the whole-layout assertion passed against the shrunk anchor. The v48-specific destructive-adjacent paths that remain unexercised on any storage are: the intervening-anchor post-deletion failure behaviour (the same class of residual documented for the non-intervening path); the v48 multi-intervening rejection; the v48 surplus rejection; the transactional WIM replacement's rollback branch; and the architecture gate on ARM64 hardware. The remaining v47 gaps also stand, per the list above.
 
-**v49 coverage.** The v49 release adds four pipeline refinements — a startup refusal and three pre-deployment gates — but does not change the destructive resize sequence itself. The source-ownership classification's `Foreign-No-Drivers` and `Foreign-With-Drivers` branches have been exercised on physical hardware (see below); the never-downgrade storage-driver check and the pre-deployment storage-applicability gate have not fired in the field, and the native-boot VHDX gate has not been exercised on VHDX-boot hardware.
+**v49 and later checks.** These safeguards also affect which candidates ever reach the destructive sequence.
 
-- **The native-boot VHDX fail-closed gate.** Unexercised on VHDX-boot hardware. The gate is a startup refusal that fires before any partition or WinRE change. A live run on a VHDX-boot host should exit `EXIT_WARNING` with the topology-named refusal; a live run on a physical or pass-through volume should proceed unchanged. The gate has no `-DryRun` carve-out.
-- **The source-ownership classification.** Exercised on physical hardware in its `Foreign-No-Drivers` branch (repeatedly, across the v49 development cycle) and in its `Foreign-With-Drivers` preserve branch on a real machine carrying a third-party driver (ASUS Zenbook 14 UX3405MA, 2026-10-09 — the machine preserved the source, recorded `ForeignSourceAcceptedHash`, and took the fast path on the subsequent run). The classification runs before the strip stage; its decision determines whether the strip-and-reinject pipeline runs at all. The full four-class test plan is documented in [testing.md](testing.md): prepare four VMs, one for each ownership class, and confirm the classification decision matches the expected class. A `Foreign-With-Drivers` source is preserved as-is: the mounted image is dismounted with `-Discard`, no WIM is exported or deployed, the state file records `ForeignSourceAcceptedHash`, and the run exits `EXIT_WARNING`.
-- **The never-downgrade storage-driver check.** Unexercised in the field. The check runs after injection is confirmed complete, before ResetBase and before the applicability gate. The test shape: a VM whose registered WinRE carries a version N storage driver, and a candidate package that resolves to version N-1 of the same driver. Confirm the whole candidate is discarded — dismounted with `-Discard`, the source preserved, the state file records `ForeignSourceAcceptedHash`, and the run exits `EXIT_WARNING`.
-- **The pre-deployment storage-applicability gate.** Unexercised in the field — it has never fired. The gate runs inside Step 3, after injection is confirmed complete and after the never-downgrade check, before ResetBase and before the dismount. It is the last refusal before the candidate is committed by the dismount and the pipeline advances to the deploy stage. The test shape is documented in [testing.md](testing.md). A machine on which any one present SCSIAdapter-class device has no INF in the candidate that matches its `HardwareID` or `CompatibleID` has the mounted image dismounted with `-Discard` and defers with `EXIT_WARNING` rather than deploying an unusable image.
+- **Native-boot VHDX.** The storage guard has isolated tests. The Hyper-V tests used a guest and do not establish native VHDX boot behavior.
+- **Ownership.** The [two later Dell runs](testing.md#field-results-after-release) preserved images on existing partitions. The [Hyper-V fixture](testing.md#recorded-hyper-v-validation) exercised actual relocation of a preserved image. Ownership alone does not determine whether partition work is required.
+- **Never-downgrade.** Production can discard a candidate that would downgrade a storage driver. The native test record does not establish that failure path.
+- **Storage applicability.** An early Hyper-V candidate was refused before partition mutation. The corrected VMBUS match was followed by a successful control deployment and recovery boot.
 
-The destructive resize sequence itself — the geometry plan, the pre-shrink, the deletion loop, the extension fallback, the whole-layout assertion, and the delete-active-last ordering — is unchanged by v49. The v45/v46/v47/v48 coverage gaps listed above continue to apply to the v49 pipeline.
+For tested and outstanding transitions by source snapshot, see [v50 patch 5 validation](testing.md#v50-patch-5-validation).
 
 ## Related documents
 

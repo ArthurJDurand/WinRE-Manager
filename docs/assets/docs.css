@@ -1,0 +1,72 @@
+/* Shared GitHub Pages layout. Keep the Markdown useful in the repository too. */
+:root {
+  --ink: #142f46;
+  --body: #293f51;
+  --link: #075e98;
+  --accent: #0a6a62;
+  --rule: #d5e1e9;
+  --wash: #f2f6fa;
+  font: 17px/1.64 "Segoe UI", system-ui, sans-serif;
+  color: var(--body);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main, nav, footer { margin-inline: auto; width: min(92%, 960px); }
+main { max-width: 870px; padding: 2rem 0; overflow-wrap: anywhere; }
+header { background: #103650; color: white; }
+nav, footer { display: flex; flex-wrap: wrap; gap: .5rem 1.45rem; align-items: center; padding: 1rem 0; font-size: .92rem; }
+nav a { color: #e6f6ff; text-decoration: none; }
+nav a:hover { color: white; text-decoration: underline; }
+.brand { display: flex; gap: .55rem; align-items: center; margin-right: auto; font-weight: 700; font-size: 1.18rem; color: white; }
+.brand svg { color: #72dfce; }
+footer { border-top: 1px solid var(--rule); padding: 1.5rem 0 3rem; }
+footer a:first-child { margin-right: auto; }
+a { color: var(--link); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--accent); text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid #db8b20; outline-offset: 4px; }
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: 1rem; top: .5rem; background: white; padding: .5rem; }
+.back { font-size: .92rem; font-weight: 600; }
+h1, h2, h3, h4 { color: var(--ink); line-height: 1.23; text-wrap: balance; scroll-margin-top: 1rem; }
+h1 { font-size: clamp(1.9rem, 4.3vw, 2.55rem); letter-spacing: -.034em; margin: .45em 0; }
+h2 { font-size: 1.55rem; margin: 2.2rem 0 1rem; padding-bottom: .45rem; border-bottom: 1px solid var(--rule); }
+h3 { font-size: 1.22rem; margin-top: 2rem; }
+.home h1 + p { font-size: 1.1rem; }
+.home h1 + p + p { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; font-weight: 600; }
+.home h1 + p + p a:first-child { background: var(--accent); color: white; border-radius: .38rem; padding: .6rem 1.05rem; text-decoration: none; }
+.home h1 + p + p a:first-child:hover { background: #064e49; }
+img { display: block; max-width: 100%; height: auto; margin: 1.6rem auto; }
+details { margin: 1.2rem 0; border: 1px solid var(--rule); border-radius: .5rem; padding: .65rem 1rem; }
+summary { cursor: pointer; font-weight: 650; color: var(--accent); }
+ul, ol { padding-left: 1.45rem; }
+li { margin-bottom: .48rem; }
+li::marker { color: var(--accent); font-weight: 650; }
+blockquote { margin: 1.3rem 0; padding: .1rem 1.2rem; border-left: 4px solid #be7d1a; color: #593d16; background: #fff7e5; }
+table { display: block; max-width: 100%; overflow-x: auto; border-spacing: 0; border: 1px solid var(--rule); border-radius: .55rem; margin: 1.1rem 0; font-size: .94rem; }
+th, td { text-align: left; vertical-align: top; padding: .77rem .95rem; border-bottom: 1px solid var(--rule); min-width: 8rem; }
+th { background: #eaf2f7; color: var(--ink); }
+td { background: white; }
+tr:last-child td { border-bottom: 0; }
+tr:nth-child(even) td { background: #f8fafc; }
+.home table td:first-child { width: 48%; }
+code, pre { font-family: "Cascadia Mono", Consolas, monospace; }
+code { font-size: .9em; padding: .08rem .3rem; border-radius: .25rem; background: var(--wash); overflow-wrap: anywhere; }
+pre { background: var(--wash); padding: 1rem; overflow-x: auto; border-radius: .4rem; border: 1px solid var(--rule); }
+pre code { padding: 0; background: none; }
+pre button { float: right; position: sticky; right: 0; margin-left: .8rem; padding: .38rem .62rem; background: white; border-radius: .35rem; border: 1px solid #b2c9da; color: var(--link); cursor: pointer; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 2rem 0; }
+@media (max-width: 640px) {
+  :root { font-size: 16px; }
+  nav { gap: .5rem .9rem; font-size: .85rem; }
+  .brand { width: 100%; }
+  main { padding-top: 1rem; }
+  th, td { padding: .55rem; }
+  .home h1 + p + p { font-size: 0; }
+  .home h1 + p + p a { font-size: .95rem; }
+  .home h1 + p + p a:first-child { width: 100%; text-align: center; }
+}
+@media print {
+  header, footer, .back, details, button { display: none; }
+  pre { white-space: pre-wrap; }
+  main { max-width: none; width: 100%; }
+}
