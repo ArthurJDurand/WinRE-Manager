@@ -12,7 +12,7 @@ WinRE Manager injects two kinds of drivers into the base WIM:
 
 Both injections run inside Step 3 (mount, classify source, strip, inject, dismount). As of v47 a strip stage runs between the mount and the injection: it normalizes the mounted image to zero third-party drivers before the current recipe is applied. As of v49 the strip runs **conditionally**, gated by a source-ownership classification; a **never-downgrade storage-driver check** runs after injection completes and before ResetBase; and a **pre-deployment storage-applicability gate** runs after the never-downgrade check, still before ResetBase and before the dismount. This document covers the manifest schema, the source URLs, the extraction per vendor, the v49 source-ownership classification (extended by the v50 historical-hash bridge), the strip stage, the never-downgrade check, the applicability gate, and the success gate.
 
-The injection step is the deepest embodiment of two of the project's four design invariants, which [`architecture.md`](architecture.md) states in this order. **Rule 4 — do no work unless needed; prepare everything before touching anything** — is the reason every driver artifact must be resolved, downloaded, extracted, and verified *before* the destructive sequence begins; a rebuild that would have failed at the injection step never touches a partition. **Rule 1 — never break Windows RE** — is the reason injection failure is fatal-on-progression rather than a degraded-success: a WIM that cannot see the OS disk is actively misleading, and the pipeline gate exists to make sure such a WIM never reaches a recovery partition. The v47 strip stage is the mechanism by which Rule 4's "drivers go into a clean base" corollary is enforced; the v49 source-ownership classification narrows that corollary to sources the manager itself deployed or in-box images with no third-party drivers, and the v49 pre-deployment applicability gate is the final refusal before deployment. See [`architecture.md`](architecture.md) — "The v47 rebuild pipeline" — for the strip design, and "The v49 pipeline refinements" for the source-ownership classification and the applicability gate.
+During a rebuild, Repair prepares and checks the drivers before it replaces a recovery partition. After injection, the [storage-applicability check](#the-pre-deployment-storage-applicability-gate-v49) looks for driver IDs matching the detected controllers. A recovery boot is still needed to confirm that Windows RE can see the disk. See [how Repair handles existing drivers](architecture.md#the-v49-pipeline-refinements).
 
 ## The manifest
 
@@ -229,7 +229,7 @@ The Step 3 block runs in this order. The v49 additions are **bolded**:
 6. Download, extract, and inject the VMD packages (if VMD hardware is present).
 7. **Never-downgrade storage-driver check (v49).** Compare storage-class drivers against the pre-strip inventory by INF basename. If a candidate would be older, discard the entire servicing candidate with `-Discard`, preserve the original source and record acceptance separately from ownership. Patch 5 still evaluates layout remediation.
 8. **Gate for the remaining Step 3 work.** The flag `$Script:ImageInjectionComplete` is set by steps 5 and 6, and is inspected by steps 7, 9, 10, and 11. Each of those runs only when the flag is `$true`; when the flag is `$false`, the pipeline exits with `EXIT_WARNING` immediately after Step 3, before Step 4 (`dism /Export-Image`) and before any partition work (the v44 patch 1 pipeline gate, described under 'When injection fails' below).
-9. **Pre-deployment storage-applicability gate (v49).** Every present SCSIAdapter-class device on the machine must have at least one matching INF in the candidate. A candidate that leaves any controller unmatched is refused, dismounted with `-Discard`, and deferred.
+9. **[Storage applicability](#the-pre-deployment-storage-applicability-gate-v49) (v49).** Check the mounted image for driver IDs matching each relevant controller. If Repair cannot verify coverage, it discards the edits and stops with warning 2.
 10. ResetBase (only if injection succeeded).
 11. **Provenance marker write (v49; partially load-bearing in v50).** If the `LineageId` is not yet set, generate one; write the marker into the mounted image at `Sources\Recovery\WinRE-Manager\provenance.json`. In v50 the marker's lineage portion is partially load-bearing: a marker whose `LineageId` matches a known current or historical lineage identifier authorizes the `Manager-Lineage` ownership class on a subsequent run, and a marker whose `LineageId` matches no known value is treated as absent. The marker write does not affect the current run's decisions — no gate in the same run reads what was just written — and a write failure is logged and the pipeline continues.
 12. Dismount with `-Save`.
@@ -411,36 +411,23 @@ This is **diagnostic only, not a gate**. The filterless `Get-WindowsDriver` form
 
 ## The pre-deployment storage-applicability gate (v49)
 
-The gate runs inside Step 3, after injection is confirmed complete and after the never-downgrade check, before ResetBase and before the dismount. The manager verifies that every present SCSIAdapter-class device on the machine has at least one INF in the candidate image whose `HardwareID` or `CompatibleID` prefix-matches one of the device's IDs.
-
-The gate is the last refusal before the candidate is committed by the dismount and the pipeline advances to the deploy stage. A candidate that does not match the machine's controller is refused: the mounted image is dismounted with `-Discard`, `base.wim` and `winre_optimized.wim` are removed, the checkpoint rolls back to Step 2, and the run exits `EXIT_WARNING`. No WIM is deployed, no partition is touched, WinRE is not disabled.
+During a rebuild, Step 3 runs this check after injection and the downgrade check, before ResetBase. If the check fails, Repair attempts to discard the mounted edits and remove the working images. It resets the checkpoint to Step 2 and exits with warning **2** before disabling WinRE or replacing partitions.
 
 ### Why it exists
 
-The gate was added after the ASUS-incident field case. A machine's controller (`PCI\VEN_8086&DEV_7D0B`) was not in the manifest's VMD patterns. Under the v47 pipeline the machine's VMD hardware presence was classified as absent (because the manifest did not recognize the controller), the VMD driver package was not selected for injection, and the machine would have received a candidate with no driver for its actual storage controller — a recovery environment that boots but cannot see the OS disk.
-
-The manifest's VMD patterns are an incomplete signal. The gate closes the gap by verifying the actual outcome: does the candidate's INF set cover every one of the machine's actual storage controllers? A candidate that leaves any controller without a matching INF is refused.
+On the ASUS test PC, the manifest did not list the VMD controller (`PCI\VEN_8086&DEV_7D0B`), so the earlier pipeline skipped the VMD package. Repair now checks the proposed image itself. A built-in driver or an OEM package may cover a device even if the VMD patterns miss it.
 
 ### What the gate reads
 
-- **The candidate image's INFs.** The gate enumerates the driver INFs in the candidate image and extracts each one's `HardwareID` and `CompatibleID` entries.
-- **The machine's present SCSIAdapter-class devices.** The gate enumerates the machine's present SCSIAdapter-class devices and extracts each device's `HardwareID` and `CompatibleID` entries.
-- **The match.** The gate requires a match for every present SCSIAdapter-class device. A candidate in which any one of the machine's present SCSIAdapter-class devices has no matching INF is refused. The refusal reason names how many controllers were unmatched and how many were considered (e.g. `2 of 4 storage controller(s) have no matching INF in the candidate image`).
-
-Software and virtual controllers (`InstanceId` starting with `{GUID}\` or `SWD\`) are excluded from the device enumeration, mirroring the v28 harness diagnostic. A machine whose only SCSIAdapter-class devices are Windows-component software controllers is treated as having no relevant controller; the gate does not refuse on that basis, because such a machine has no physical storage controller the candidate image needs to match.
+- **Controllers.** Repair queries present `SCSIAdapter` devices across the machine. It excludes instance IDs beginning with `{GUID}\` or `SWD\`. Hyper-V VMBUS controllers are included. A failed query stops the rebuild. A successful query with no remaining devices passes.
+- **Driver files.** When there are controllers to check, Repair reads the mounted image's `Windows\INF` folder. A missing folder or an empty list of INF files stops the rebuild.
+- **IDs.** For each controller, a hardware ID, compatible ID or instance ID prefix must start with an ID parsed from an INF. The comparison ignores case. The log names unmatched controllers and reports how many lacked a match. A match alone cannot prove that a driver will load.
 
 ### Field status
 
 **Recorded refusal.** An early Hyper-V trial stopped before partition changes because the INF parser missed a VMBUS match. After the fix, the control image booted and saw the Windows disk. See [the Hyper-V record](testing.md#recorded-hyper-v-validation).
 
-If the log shows the gate refusing a candidate, capture:
-
-- The candidate image path.
-- The machine's present SCSIAdapter-class devices (from the harness Option 1 "Storage controllers" block, harness v28).
-- The manifest version.
-- The candidate's injection source (the OEM pack resolution, the VMD package resolution, or both, if the candidate was injected).
-
-See [troubleshooting.md](troubleshooting.md) and [testing.md](testing.md) for the diagnosis and test plan.
+If Repair rejects an image, follow the [diagnostic steps](troubleshooting.md#the-pre-deployment-storage-applicability-gate-refused-the-candidate-v49). Keep the refusal reason, controller details, manifest version and driver sources for a redacted report.
 
 ### Interaction with a preserved `Foreign-With-Drivers` source
 
@@ -525,7 +512,7 @@ The machine is left exactly as it was before the run — WinRE is still in whate
 
 **Related to the v47 strip.** The strip is the first gate in Step 3, and it is a hard gate. Under v47, a candidate that cannot be proven free of third-party drivers never reaches injection, export, partition work, or `reagentc`. See "The strip stage (v47)" above.
 
-**Related to the v49 pre-deployment storage-applicability gate.** The applicability gate is the last refusal before the WIM is committed by the dismount and the pipeline advances to the deploy stage. It is downstream of injection and the never-downgrade check, upstream of ResetBase and the dismount. A candidate that passes injection but is refused by the applicability gate is discarded rather than deployed. The two gates have different jobs: injection failure means the WIM was not prepared successfully; applicability refusal means the prepared WIM does not match the machine's controllers. Both exit `EXIT_WARNING`, both leave the machine's existing recovery route untouched, both are the design's intended response to a candidate that cannot safely be deployed.
+**Storage applicability.** If injection fails, Repair stops before checking controller coverage. If injection succeeds, the [storage check](#the-pre-deployment-storage-applicability-gate-v49) can still refuse the image, including when it cannot read the controller inventory. Both Step 3 refusals return warning **2**.
 
 **Related to ResetBase (v44 patch 2).** Component cleanup and ResetBase run inside Step 3, after the applicability gate, but only when `$Script:ImageInjectionComplete` is `$true`. When injection fails, ResetBase is skipped — the pipeline aborts before that point, so running the reset would only waste CPU on an image whose driver state is already invalid.
 

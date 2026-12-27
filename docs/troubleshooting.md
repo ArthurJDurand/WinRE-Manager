@@ -52,7 +52,7 @@ The pre-deployment gates, the post-run persistence features, and the backup and 
 
 - **The source-ownership classification gate** — classifies each candidate source WIM into one of four ownership classes and may preserve a `Foreign-With-Drivers` source as-is rather than strip-and-reinject.
 - **The never-downgrade storage-driver check** — refuses to inject a storage driver that would be a version downgrade against one already present in the mounted image.
-- **The pre-deployment storage-applicability gate** — the last refusal before the WIM is written to the active route: every present SCSIAdapter-class device on the machine must have at least one INF in the candidate whose `HardwareID` or `CompatibleID` prefix-matches one of the device's IDs.
+- **The [storage-applicability check](#the-pre-deployment-storage-applicability-gate-refused-the-candidate-v49)** stops a rebuild if the manager cannot verify driver coverage for the detected storage controllers.
 - **The native-boot VHDX fail-closed gate** — refuses destructive operations on a machine whose OS volume is on a native-boot VHDX.
 - **The backup action** (`-Action Backup -BackupPath <dir>`) — captures a byte-for-byte copy of the currently registered WinRE WIM plus a `backup.json` sidecar.
 - **The restore action** (`-Action Restore -BackupPath <dir>`) — writes a previously captured WIM back to the active route.
@@ -363,9 +363,11 @@ Deleting the state file does not turn a foreign image into a manager-owned one. 
 
 ## The pre-deployment storage-applicability gate refused the candidate (v49)
 
-**Symptom.** The run exits with code 2 (`EXIT_WARNING`) immediately before the deploy step. The machine is unchanged: no WIM was written to the active route, no partition was touched, WinRE was not disabled. The candidate WIM was fully prepared — mounted, strip-applied or preserved per source-ownership, injected per the manifest and OEM resolution — and then refused by the last check before deployment.
+**Symptom.** The log says `Storage applicability gate rejected the candidate`. Repair stops in Step 3 with warning **2**, before disabling WinRE or replacing a partition. It discards the proposed changes and resets the checkpoint to Step 2. The existing recovery image may still need repair.
 
-**Log signature.** The gate logs an input summary and a verdict. On a pass:
+If the message says `Preserved image storage applicability refused`, follow [pending deployment recovery](#a-pending-deployment-needs-review-v50-patch-5) instead. That check runs on a read-only copy. An earlier attempt may already have changed the disk layout.
+
+**Log signature.** A successful check with matching controllers looks like this.
 
 ```
 [INFO] Storage applicability: parsed <n> INF(s) and collected <m> unique hardware ID(s); machine has <k> SCSIAdapter-class device(s)
@@ -373,26 +375,22 @@ Deleting the state file does not turn a foreign image into a manager-owned one. 
 [INFO] Storage applicability: Applicable=True, Controllers=<k>, Matched=<k>, Reason=all <k> storage controller(s) have at least one matching INF
 ```
 
-On a refusal, the per-controller line names the unmatched device and its hardware IDs, and the verdict line is an ERROR:
+For a missing match, look for the controller name and the refusal reason.
 
 ```
 [WARN] Storage applicability: controller '<controller-name>' (InstanceId <instance-id>) has NO matching INF in the candidate image - hardware IDs considered: <ids>
 [ERROR] Storage applicability gate rejected the candidate: <n> of <k> storage controller(s) have no matching INF in the candidate image. Dismounting with -Discard and deferring.
 ```
 
-**This gate has never fired in the field.** A field log of the refusal is high-signal.
+**What it means.** Repair could not verify that the proposed image includes drivers for the storage controllers it found. The log may identify an unmatched device, a failed controller query or missing INF files. An unmatched ID alone does not prove the driver is missing.
 
-**Cause.** The v49 pre-deployment storage-driver applicability gate is the last refusal before the WIM is written to the active route. It verifies that every present SCSIAdapter-class device on the machine has at least one INF in the candidate whose `HardwareID` or `CompatibleID` prefix-matches one of the device's IDs. A candidate that leaves any controller unmatched is refused. The gate was added after the ASUS incident: a machine whose controller (`PCI\VEN_8086&DEV_7D0B`) was not in the manifest's VMD patterns would have received a candidate with no driver for it — a recovery environment that boots but cannot see the OS disk.
+**Example.** In an [early Hyper-V test](testing.md#recorded-hyper-v-validation), the driver was present. The parser missed its VMBUS ID in `wstorvsc.inf` and Repair stopped before partition changes. After the fix, the control image booted into Windows RE and could see the Windows disk. The [documented physical PC runs](testing.md#v50-patch-5-validation) show no such refusal.
 
-**This is a protective refusal.** Proceeding would deploy a candidate that does not match the machine's hardware. The refusal defers the machine with `EXIT_WARNING` until the manifest, the OEM pack resolution, or the machine's controller set is updated.
+**What to do.**
 
-**Resolution.**
-
-1. **Confirm the machine's controllers.** Run `scripts\Test-WinRE.ps1` Option 1. The "Storage controllers" block lists every SCSIAdapter-class device with its friendly name, InstanceId, and the union of `HardwareID`, `CompatibleID`, and the InstanceId prefix.
-2. **Compare the machine's controller IDs against the manifest's VMD patterns.** The harness Option 1 diagnostic shows both side by side. If the machine's controller is a VMD device that the manifest does not list, the manifest is stale.
-3. **Compare against the injected candidate.** If the candidate was sourced from an OEM pack whose INFs do not cover the machine's controller, the OEM pack may be a stale version. Verify by re-running harness Option 6, 7, or 8 (per vendor) against live sources.
-4. **Fix the underlying data.** Update the manifest's VMD `requiredDevices` patterns to include the machine's controller, or update the OEM pack resolution to a version whose INFs match. Then delete the state file and re-run.
-5. **File a bug.** The applicability gate has never fired in the field. A field log of the gate firing is high-signal for the project. Include the harness Option 1 "Storage controllers" block, the manifest version, and the candidate's injection source.
+1. **Read the reason.** For a failed device query, check whether Windows can list the controllers. For missing INF files, check the source image.
+2. **For an unmatched controller, choose 2 in `WinRE-Manager.cmd`, then 1 in the test menu.** If the manifest loads, compare the IDs under **Storage controllers** with the log, the VMD patterns and the selected driver packages. A successful download alone cannot confirm [driver coverage](driver-injection.md#the-pre-deployment-storage-applicability-gate-v49).
+3. **Keep the state file.** Correct the underlying issue before retrying Repair. If you manage the driver sources, verify that the selected package covers the controller. Otherwise, [report the refusal](#reporting-a-bug) with the redacted log lines and controller details.
 
 ## The pre-`/disable` race detector fired (v47 patch 1)
 
@@ -665,10 +663,10 @@ The harness reports the computed `LocalInputsId` in Option S alongside the store
 ```
 [INFO]  Backup destination: <destination-path>
 [INFO]  Backup source WIM: <source-wim-path>
-[ERROR] Backup cannot proceed: <reason>              (pre-flight refusal: no registered location, no readable winre.wim, destination not writable, destination drive letter unresolvable, insufficient destination free space)
-[ERROR] Backup copy failed: <error>                 (copy failure)
-[ERROR] Backup copy hash verification failed (source=<source-hash>, dest=<dest-hash>).   (hash mismatch — the partial copy is removed)
-[WARN]  Backup sidecar write failed: <error> - the WIM is present and verified; sidecar is metadata only   (exit 2; the WIM backup is usable)
+[ERROR] Backup cannot proceed: <reason>
+[ERROR] Backup copy failed: <error>
+[ERROR] Backup copy hash verification failed (source=<source-hash>, dest=<dest-hash>).
+[WARN]  Backup sidecar write failed: <error> - the WIM is present and verified; sidecar is metadata only
 ```
 
 **Cause.** The v49 backup action captures a byte-for-byte copy of the currently registered WinRE WIM plus a sidecar `backup.json` recording the source hash, size, and DISM servicing metadata. It may temporarily assign a drive letter to access a WIM registered through a GLOBALROOT/volume path. Common failure points:
@@ -677,8 +675,8 @@ The harness reports the computed `LocalInputsId` in Option S alongside the store
 - **The destination directory is not writable** by the running account, or does not exist and cannot be created.
 - **The source hash and the copy hash do not match** — the same class of failure the copy-integrity check catches in the rebuild pipeline.
 - **A drive letter could not be assigned** to reach the registered location (all available candidate letters exhausted, mapped network drive conflict, or the disk is offline).
-- **The destination drive letter does not resolve to a known local or mapped drive** (v50). The v50 patch 1 free-space preflight runs before the destination directory is created and bails out when the destination drive letter does not resolve. The log line reads `Backup cannot proceed: destination drive letter <letter> in <path> does not resolve to a known local or mapped drive.` This usually means the destination was specified with a drive letter that is not currently mounted, or a mapped network drive that is not currently connected.
-- **The destination volume has insufficient free space** for the WIM plus the 100 MiB margin (v50). The v50 patch 1 free-space preflight refuses when the available free space is less than the source WIM's size plus 100 MiB. The log line reads `Backup cannot proceed: destination <destRoot> has insufficient free space (<n> MiB free, need <n> MiB). No backup was written.` The preflight uses `Get-Volume` for a local drive and `Get-PSDrive` for a mapped network drive; if neither resolves, the check is skipped and the copy proceeds with any space-related failure surfaced by `Copy-Item`.
+- **Unknown destination drive letter.** If neither `Get-Volume` nor `Get-PSDrive` finds the drive, Backup stops before creating the backup folder.
+- **Insufficient space.** A live backup requires the WIM size plus 100 MiB when the free space is known. For a UNC path or a recognized PowerShell drive that reports no free-space figure, Backup warns and attempts the copy. `-DryRun` previews the destination before this [space check](architecture.md#destination-volume-free-space-preflight-on-backup).
 
 **Resolution.**
 
@@ -687,12 +685,11 @@ The harness reports the computed `LocalInputsId` in Option S alongside the store
 3. **Destination unavailable.** Verify that the running account can create the backup folder and write to it.
 4. **Hash mismatch.** Do not use a copy that failed verification. Check whether Windows Update or another tool was replacing the source, and check the destination storage before retrying.
 5. **No drive letter available.** Check [drive letter usage](#drive-letters-exhausted) before changing any mappings.
+6. **Unknown drive letter.** Reconnect the drive and confirm it is visible to the account running Backup, or choose another `-BackupPath`.
+7. **Insufficient space.** Compare the available and required MiB in `Backup free-space check`. Free up space or choose another destination.
+8. **Missing `backup.json`.** If the log confirms that the WIM hash matched and only the sidecar write failed, the WIM is still usable. Keep the verified copy.
 
-6. **For a destination drive letter that does not resolve (v50),** verify the drive letter is currently mounted. A mapped network drive that is not currently connected, or a drive letter that was assigned to a removable volume that is no longer present, produces this refusal. Reconnect the drive, or specify a different destination via `-BackupPath`.
-
-7. **For insufficient destination free space (v50),** free space on the destination volume, or choose a different destination via `-BackupPath`. The required space is the source WIM's size plus a 100 MiB margin. The log line names both byte counts (`<n> MiB free, need <n> MiB`) and the `Backup free-space check:` line immediately above names the destination free-space source (`Get-Volume` or `Get-PSDrive`).
-
-**Field status.** This action is new in v49. The maintainer wants field data on which failure modes actually fire. If you see a backup failure, capture the full log and file a bug per the [Reporting a bug](#reporting-a-bug) section.
+If the failure persists, [report the issue](#reporting-a-bug) with the relevant redacted log lines.
 
 ## The restore action failed (v49)
 
@@ -1202,7 +1199,7 @@ In every case, `$Script:ImageInjectionComplete` was set to `$false` and the pipe
 
 As of v44 patch 7, the VMD extraction directory is cleared before each `7z x` invocation, so a stale INF from an earlier run can no longer satisfy the INF-basename cross-reference or the third-party-driver-count delta and mask a failed extraction. If the failure is a VMD injection failure and the log shows the fresh extraction happened (no stale-INF contamination warning), the extraction itself genuinely failed.
 
-As of v49, the never-downgrade storage-driver check runs after injection completes and before ResetBase. If it detects that the candidate would inject a version-downgrade of a storage-class driver, the whole candidate is discarded and the run exits `EXIT_WARNING` before the storage-applicability gate. See "The never-downgrade storage-driver check discarded the candidate" above.
+A [storage driver downgrade](#the-never-downgrade-storage-driver-check-discarded-the-candidate-v49) follows a separate path. Repair discards the edits, verifies the original image and assesses whether to move it unchanged. Check the final result before assuming that no layout work occurred.
 
 **Why the run stops.** A WIM with no OEM or VMD drivers is broken on hardware whose storage controller requires those drivers. On a VMD-based system the resulting WinRE cannot see the OS disk at all, and the deployed recovery environment is worse than useless — it is actively misleading. The v44 patch 1 gate prevents this class of broken deployment, where the earlier pipeline would have exported, deployed, and registered a non-functional WIM. The gate is a protective failure, not a degraded-success: the run stops before anything is committed.
 
@@ -1759,7 +1756,7 @@ Skipping <name>: CPU gen <n> outside <min>-<max>  (harness `Test-VmdDrivers` lin
 
 The harness (Option 9, VMD drivers) also logs a warning with the raw CPU string when an Intel CPU is detected but its generation cannot be parsed, which makes this failure mode visible. As of v18, the harness also records a `SKIP` result (not a PASS) in that case, because driver applicability was not evaluated.
 
-**Related.** As of v49, a candidate that resolves to a VMD package whose INFs do not match the machine's actual controllers is refused by the pre-deployment storage-applicability gate. See "The pre-deployment storage-applicability gate refused the candidate" above.
+**Related.** Repair checks the proposed image as a whole, including any built-in drivers. See [what to do if the storage check fails](#the-pre-deployment-storage-applicability-gate-refused-the-candidate-v49).
 
 ## Reporting a bug
 
@@ -1804,7 +1801,7 @@ The v49 features and their log lines are catalogued in the feature-specific sect
 
 - **The source-ownership classification.** Include the source path, the classification decision (one of `Manager-Owned`, `Manager-Lineage`, `Foreign-No-Drivers`, `Foreign-With-Drivers`), and whether the machine was expected to be stripped-and-reinjected on that run. In particular, a `Foreign-With-Drivers` source that the operator did not expect — a registered WinRE that the manager itself deployed — is high-signal.
 - **The never-downgrade storage-driver check.** Include the driver's INF name, its version, the version already present in the mounted image, and the source of the candidate driver (OEM pack, VMD package, or manifest). A check that skipped a driver the operator believes is genuinely newer is a bug.
-- **The pre-deployment storage-applicability gate.** Include the candidate image path, the machine's SCSIAdapter-class devices (from the harness Option 1 "Storage controllers" block, harness v28), and the manifest version. This gate has never fired in the field; a field log of the refusal is high-signal.
+- **The pre-deployment storage-applicability gate.** Include the refusal reason, the diagnostic's **Storage controllers** block, the manifest version and the driver sources used. Redact identifying details from device instance IDs and file paths.
 - **The native-boot VHDX fail-closed gate.** Include the volume inventory from `Get-Volume` and the output of `Get-Disk` for the OS disk. Report whether the machine is a native-boot VHDX and whether the operator expected the manager to support that topology.
 - **The backup action.** Include the source WIM path, the destination directory, the source hash, the copy hash, and the `backup.json` contents. Include whether the destination directory pre-existed and its free space.
 - **The restore action.** Include the backup directory path, the `backup.json` contents, the resolved current route, and whether the transaction completed or restored the rollback copy. Include the log lines for the three mid-transformation failure paths if any fired.

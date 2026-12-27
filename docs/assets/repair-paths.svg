@@ -45,5 +45,7 @@
     <text x="115" y="143">Verify the result.</text>
   </g>
   <rect x="20" y="318" width="720" height="42" rx="8" fill="#fff4dc" stroke="#ddbc78"/>
-  <text x="380" y="345" style="fill:#734311"><tspan font-weight="700">Blocked or deferred?</tspan> Read the reason in the log before retrying.</text>
+  <!-- Anchor each side of the gap separately. CairoSVG can overlap centered mixed-weight spans. -->
+  <text x="306" y="345" style="fill:#734311;text-anchor:end;font-weight:700">Blocked or deferred?</text>
+  <text x="312" y="345" style="fill:#734311;text-anchor:start">Read the reason in the log before retrying.</text>
 </svg>
