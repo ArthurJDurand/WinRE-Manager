@@ -14,6 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +53,6 @@ jobs:
           Write-Host "Checked $($textFiles.Count) tracked text files."
 
       - name: Parse all PowerShell files
-        shell: ${{ matrix.shell }}
         run: |
           Write-Host "PowerShell $($PSVersionTable.PSVersion)"
           $files = @(Get-ChildItem -File -Recurse -Force -Include *.ps1,*.psm1,*.psd1)
@@ -64,7 +66,6 @@ jobs:
           Write-Host "Parsed $($files.Count) PowerShell files."
 
       - name: Check partition arithmetic with a synthetic disk
-        shell: ${{ matrix.shell }}
         run: |
           # Load the planning function only. No storage providers or production entry point.
           $tokens = $errors = $null
@@ -85,7 +86,6 @@ jobs:
           }
 
       - name: Run isolated regression suites
-        shell: ${{ matrix.shell }}
         run: |
           # Review additions before running them. Keep live diagnostics and Repair out of CI.
           $expected = @{
